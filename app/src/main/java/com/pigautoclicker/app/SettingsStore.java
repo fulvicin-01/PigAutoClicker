@@ -22,11 +22,60 @@ public final class SettingsStore {
     private static final String KEY_CLICK_DURATION_MS = "click_duration_ms";
     private static final String KEY_COOLDOWN_MS = "cooldown_ms";
     private static final String KEY_USE_MEDIA_PROJECTION = "use_media_projection";
+    private static final String KEY_ROI_ENABLED = "roi_enabled";
+    private static final String KEY_ROI_LEFT = "roi_left";
+    private static final String KEY_ROI_TOP = "roi_top";
+    private static final String KEY_ROI_RIGHT = "roi_right";
+    private static final String KEY_ROI_BOTTOM = "roi_bottom";
 
     private final SharedPreferences prefs;
 
     public SettingsStore(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public boolean isRoiEnabled() {
+        return prefs.getBoolean(KEY_ROI_ENABLED, false);
+    }
+
+    public void setRoiEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_ROI_ENABLED, v).apply();
+    }
+
+    /** Normalized [0..1] region of interest: {left, top, right, bottom}. */
+    public float[] getRoiNormalized() {
+        float l = prefs.getFloat(KEY_ROI_LEFT, 0.08f);
+        float t = prefs.getFloat(KEY_ROI_TOP, 0.16f);
+        float r = prefs.getFloat(KEY_ROI_RIGHT, 0.92f);
+        float b = prefs.getFloat(KEY_ROI_BOTTOM, 0.84f);
+        l = clampF(l, 0f, 0.90f);
+        t = clampF(t, 0f, 0.90f);
+        r = clampF(r, l + 0.08f, 1f);
+        b = clampF(b, t + 0.08f, 1f);
+        return new float[]{l, t, r, b};
+    }
+
+    public void setRoiNormalized(float l, float t, float r, float b) {
+        l = clampF(l, 0f, 0.90f);
+        t = clampF(t, 0f, 0.90f);
+        r = clampF(r, Math.min(1f, l + 0.08f), 1f);
+        b = clampF(b, Math.min(1f, t + 0.08f), 1f);
+        prefs.edit()
+                .putFloat(KEY_ROI_LEFT, l)
+                .putFloat(KEY_ROI_TOP, t)
+                .putFloat(KEY_ROI_RIGHT, r)
+                .putFloat(KEY_ROI_BOTTOM, b)
+                .apply();
+    }
+
+    public void resetRoiToFull() {
+        prefs.edit()
+                .putBoolean(KEY_ROI_ENABLED, false)
+                .putFloat(KEY_ROI_LEFT, 0.08f)
+                .putFloat(KEY_ROI_TOP, 0.16f)
+                .putFloat(KEY_ROI_RIGHT, 0.92f)
+                .putFloat(KEY_ROI_BOTTOM, 0.84f)
+                .apply();
     }
 
     public boolean isDetectPigs() {
@@ -132,6 +181,10 @@ public final class SettingsStore {
     }
 
     private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private static float clampF(float v, float min, float max) {
         return Math.max(min, Math.min(max, v));
     }
 }

@@ -56,6 +56,8 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
     private TextView btnModeMp;
     private TextView btnClickBatch;
     private TextView btnClickSingle;
+    private TextView roiStatusText;
+    private Switch roiSwitch;
 
     private ImageView testImageView;
     private TextView testResultText;
@@ -98,6 +100,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
 
         buildHeader(root);
         buildStatusCard(root);
+        buildRoiCard(root);
         buildCaptureModeCard(root);
         buildSettingsCard(root);
         buildSelfTestCard(root);
@@ -344,6 +347,115 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         card.addView(btnMpAuth, mpLp);
 
         parent.addView(card);
+    }
+
+    private void buildRoiCard(LinearLayout parent) {
+        LinearLayout card = makeCard();
+        card.addView(makeSectionTitle("规划识别区域（仅区内识别和点击）"));
+
+        LinearLayout swRow = new LinearLayout(this);
+        swRow.setOrientation(LinearLayout.HORIZONTAL);
+        swRow.setGravity(Gravity.CENTER_VERTICAL);
+        swRow.setPadding(0, 0, 0, dp(6));
+
+        TextView swLabel = new TextView(this);
+        swLabel.setText("启用区域限制");
+        swLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        swLabel.setTextColor(Color.parseColor("#DDD3D1"));
+        swRow.addView(swLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        roiSwitch = new Switch(this);
+        roiSwitch.setChecked(settings.isRoiEnabled());
+        roiSwitch.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                if (!buttonView.isPressed()) return;
+                settings.setRoiEnabled(isChecked);
+                PigAccessibilityService.notifySettingsChanged();
+                updateRoiStatusText();
+                runLastSampleTest();
+            }
+        });
+        swRow.addView(roiSwitch);
+        card.addView(swRow);
+
+        roiStatusText = new TextView(this);
+        roiStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        roiStatusText.setTextColor(Color.parseColor("#FFE600"));
+        roiStatusText.setPadding(0, 0, 0, dp(10));
+        card.addView(roiStatusText);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnEditRoi = new Button(this);
+        btnEditRoi.setText("拖动规划区域");
+        btnEditRoi.setAllCaps(false);
+        btnEditRoi.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        btnEditRoi.setTextColor(Color.parseColor("#0B1610"));
+        btnEditRoi.setTypeface(null, Typeface.BOLD);
+        btnEditRoi.setBackground(roundRect("#FFE600", 10, null));
+        btnEditRoi.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!PigAccessibilityService.isServiceConnected()) {
+                    Toast.makeText(MainActivity.this, "请先开启无障碍权限后再框选区域", Toast.LENGTH_SHORT).show();
+                    try {
+                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (Throwable ignored) {}
+                    return;
+                }
+                PigAccessibilityService.requestOpenRoiEditor();
+            }
+        });
+        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(0, dp(42), 1.4f);
+        eLp.setMarginEnd(dp(8));
+        btnRow.addView(btnEditRoi, eLp);
+
+        Button btnResetRoi = new Button(this);
+        btnResetRoi.setText("恢复全屏");
+        btnResetRoi.setAllCaps(false);
+        btnResetRoi.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        btnResetRoi.setTextColor(Color.parseColor("#F5EEEE"));
+        btnResetRoi.setBackground(roundRect("#2B2424", 10, "#4C3E3E"));
+        btnResetRoi.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                settings.resetRoiToFull();
+                PigAccessibilityService.notifySettingsChanged();
+                refreshUi();
+                runLastSampleTest();
+            }
+        });
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        btnRow.addView(btnResetRoi, rLp);
+
+        card.addView(btnRow);
+
+        TextView tip = new TextView(this);
+        tip.setText("也可以在游戏中直接点悬浮条上的「区」按钮框选；保存后只在该框内识别和点击，框外完全忽略。");
+        tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tip.setTextColor(Color.parseColor("#9A8E8C"));
+        tip.setPadding(0, dp(8), 0, 0);
+        card.addView(tip);
+
+        parent.addView(card);
+        updateRoiStatusText();
+    }
+
+    private void updateRoiStatusText() {
+        if (roiStatusText == null) return;
+        if (!settings.isRoiEnabled()) {
+            roiStatusText.setText("当前范围：全屏识别");
+            roiStatusText.setTextColor(Color.parseColor("#9A8E8C"));
+        } else {
+            float[] r = settings.getRoiNormalized();
+            roiStatusText.setText(String.format("当前范围：左 %d%% / 上 %d%% / 右 %d%% / 下 %d%%（%d%%×%d%%）",
+                    Math.round(r[0] * 100f), Math.round(r[1] * 100f),
+                    Math.round(r[2] * 100f), Math.round(r[3] * 100f),
+                    Math.round((r[2] - r[0]) * 100f), Math.round((r[3] - r[1]) * 100f)));
+            roiStatusText.setTextColor(Color.parseColor("#FFE600"));
+        }
     }
 
     private void buildSettingsCard(LinearLayout parent) {
@@ -624,6 +736,11 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
 
         styleSegment(btnClickBatch, settings.isBatchClickAll());
         styleSegment(btnClickSingle, !settings.isBatchClickAll());
+
+        if (roiSwitch != null) {
+            roiSwitch.setChecked(settings.isRoiEnabled());
+        }
+        updateRoiStatusText();
     }
 
     private void requestMediaProjection() {
@@ -715,11 +832,40 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         cfg.detectPigs = settings.isDetectPigs();
         cfg.detectFish = settings.isDetectFish();
         cfg.requireEyes = settings.isRequireEyes();
+        boolean useRoi = settings.isRoiEnabled();
+        float[] roi = settings.getRoiNormalized();
+        if (useRoi) {
+            cfg.hasRoiRect = true;
+            cfg.roiLeft = Math.round(roi[0] * w);
+            cfg.roiTop = Math.round(roi[1] * h);
+            cfg.roiRight = Math.round(roi[2] * w);
+            cfg.roiBottom = Math.round(roi[3] * h);
+        }
         final PigDetector.DetectionResult res = det.detect(argb, w, h, cfg);
 
         final Bitmap out = source.copy(Bitmap.Config.ARGB_8888, true);
         if (out != source) source.recycle();
         Canvas canvas = new Canvas(out);
+
+        if (useRoi) {
+            float rl = roi[0] * w;
+            float rt = roi[1] * h;
+            float rr = roi[2] * w;
+            float rb = roi[3] * h;
+            Paint dim = new Paint();
+            dim.setColor(Color.argb(125, 0, 0, 0));
+            canvas.drawRect(0f, 0f, w, rt, dim);
+            canvas.drawRect(0f, rb, w, h, dim);
+            canvas.drawRect(0f, rt, rl, rb, dim);
+            canvas.drawRect(rr, rt, w, rb, dim);
+
+            Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+            border.setStyle(Paint.Style.STROKE);
+            border.setColor(Color.WHITE);
+            border.setStrokeWidth(Math.max(2f, w * 0.004f));
+            border.setPathEffect(new android.graphics.DashPathEffect(new float[]{12f, 8f}, 0f));
+            canvas.drawRect(rl, rt, rr, rb, border);
+        }
 
         int pigColor = Color.parseColor("#00E676");
         int fishColor = Color.parseColor("#FFE600");

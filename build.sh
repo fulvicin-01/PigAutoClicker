@@ -32,8 +32,8 @@ echo "[2/6] Linking resources and manifest..."
   --manifest "$MANIFEST" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 2 \
-  --version-name "1.1.0" \
+  --version-code 3 \
+  --version-name "1.2.0" \
   -A "$ASSETS_DIR" \
   --java "$GEN" \
   -o "$UNSIGNED_APK" \

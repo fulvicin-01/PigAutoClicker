@@ -4,11 +4,13 @@
 
 ## 下载安装
 
-**[点击直接下载 PigAutoClicker.apk（v1.1.0）](https://raw.githubusercontent.com/fulvicin-01/PigAutoClicker/main/PigAutoClicker.apk)**
+**[点击直接下载 PigAutoClicker.apk（v1.2.0）](https://raw.githubusercontent.com/fulvicin-01/PigAutoClicker/main/PigAutoClicker.apk)**
 
 支持 Android 7.0 – 16（`minSdk 24` / `targetSdk 35`），已通过 v1+v2+v3 签名。也可在 [Releases](../../releases/latest) 查看版本说明。
 
 ## 识别效果示例
+
+![annotated_roi](verify/annotated_roi.png)
 
 ![annotated_combined](verify/annotated_combined.png)
 
@@ -16,7 +18,10 @@
 
 ## 核心特性
 
-- **纯 Java 视觉识别引擎**（[`PigDetector.java`](app/src/main/java/com/pigautoclicker/app/PigDetector.java)）：无 OpenCV 等原生 `.so` 依赖，单帧约 5–14 ms。
+- **规划识别区域（ROI）**（[`RoiEditorView.java`](app/src/main/java/com/pigautoclicker/app/RoiEditorView.java)）：
+  - 点击主界面 **「拖动规划区域」** 或悬浮控制条 **「区」** 按钮，直接在游戏画面上拖动四角/四边缩放或拖动内部移动（免悬浮窗权限）。
+  - 启用后检测算法直接裁剪至框内计算（更快、更清晰），并严格限制所有点击坐标（含微随机偏移）落在框内；框外目标完全忽略。
+- **纯 Java 视觉识别引擎**（[`PigDetector.java`](app/src/main/java/com/pigautoclicker/app/PigDetector.java)）：无 OpenCV 等原生 `.so` 依赖，单帧约 4–14 ms。
   - **小猪识别（绿框 `#00E676`）**：以深色长条投币口做 8 连通域分析与 2D PCA 主轴提取，天然分离轻微重叠的小猪；结合多环粉色身体包围度与局部肤色相对眼白/瞳孔不对称性校验，兼容护眼模式偏色。
   - **小鱼识别（黄框 `#FFE600`）**：检测蓝青色鱼背连通域与 2D PCA 形态，校验相邻橙色鱼尾/鱼鳍（尾部不对称确定鱼头方向）与奶油色鱼腹，自动将点击中心偏移至整条鱼体正中；严格排斥自身叠加层颜色避免自检误点。
   - 支持单独开关小猪/小鱼识别，以及 `STRICT`（严格）/ `BALANCED`（标准）/ `SENSITIVE`（宽松）三档灵敏度。

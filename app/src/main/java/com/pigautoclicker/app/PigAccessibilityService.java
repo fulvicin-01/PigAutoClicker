@@ -62,12 +62,14 @@ public final class PigAccessibilityService extends AccessibilityService {
 
     private WindowManager windowManager;
     private DebugOverlayView debugOverlayView;
+    private View roiEditorView;
     private View floatingPillView;
     private WindowManager.LayoutParams pillParams;
     private View statusDotView;
     private TextView btnToggleView;
     private TextView statsTextView;
     private TextView btnDebugView;
+    private TextView btnRoiView;
 
     private Handler mainHandler;
     private HandlerThread workerThread;
@@ -156,10 +158,26 @@ public final class PigAccessibilityService extends AccessibilityService {
         notifyListener();
     }
 
+    public static void requestOpenRoiEditor() {
+        final PigAccessibilityService svc = instance;
+        if (svc != null && svc.mainHandler != null) {
+            svc.mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    svc.openRoiEditor();
+                }
+            });
+        }
+    }
+
     public static void notifySettingsChanged() {
         PigAccessibilityService svc = instance;
-        if (svc != null && svc.debugOverlayView != null) {
-            svc.debugOverlayView.setOverlayEnabled(svc.settings.isShowDebugBoxes());
+        if (svc != null) {
+            if (svc.debugOverlayView != null) {
+                float[] roi = svc.settings.getRoiNormalized();
+                svc.debugOverlayView.setRoiBounds(svc.settings.isRoiEnabled(), roi[0], roi[1], roi[2], roi[3]);
+                svc.debugOverlayView.setOverlayEnabled(svc.settings.isShowDebugBoxes());
+            }
             svc.updateFloatingUi();
         }
     }
@@ -408,7 +426,17 @@ public final class PigAccessibilityService extends AccessibilityService {
 
         PigDetector.Config cfg = new PigDetector.Config();
         cfg.sensitivity = settings.getSensitivity();
+        cfg.detectPigs = settings.isDetectPigs();
+        cfg.detectFish = settings.isDetectFish();
         cfg.requireEyes = settings.isRequireEyes();
+        if (settings.isRoiEnabled()) {
+            float[] roi = settings.getRoiNormalized();
+            cfg.hasRoiRect = true;
+            cfg.roiLeft = Math.round(roi[0] * bw);
+            cfg.roiTop = Math.round(roi[1] * bh);
+            cfg.roiRight = Math.round(roi[2] * bw);
+            cfg.roiBottom = Math.round(roi[3] * bh);
+        }
 
         // Exclude the floating control pill region so we never click our own Pause button!
         View pill = floatingPillView;
@@ -428,8 +456,13 @@ public final class PigAccessibilityService extends AccessibilityService {
 
         // Map coordinates to physical display coordinates for overlay & dispatchGesture.
         List<PigDetector.PigMatch> screenMatches = new ArrayList<>(result.matches.size());
+        int pigCnt = 0;
+        int fishCnt = 0;
         for (PigDetector.PigMatch m : result.matches) {
+            if (m.type == PigDetector.TargetType.FISH) fishCnt++;
+            else pigCnt++;
             screenMatches.add(new PigDetector.PigMatch(
+                    m.type,
                     m.x * mapX,
                     m.y * mapY,
                     m.slotLength * mapX,
@@ -459,9 +492,12 @@ public final class PigAccessibilityService extends AccessibilityService {
         }
 
         lastDetectedCount = screenMatches.size();
+        lastPigCount = pigCnt;
+        lastFishCount = fishCnt;
+        String scope = settings.isRoiEnabled() ? "[区域] " : "";
         lastStatusText = screenMatches.isEmpty()
-                ? "扫描中，暂未发现小猪"
-                : ("发现 " + screenMatches.size() + " 只小猪，准备点击 " + toClick.size() + " 只");
+                ? (scope + "扫描中，暂未发现目标")
+                : (scope + "发现 猪" + pigCnt + " / 鱼" + fishCnt + "，准备点击 " + toClick.size() + " 个");
 
         if (debugOverlayView != null) {
             if (settings.isShowDebugBoxes()) {
@@ -498,6 +534,21 @@ public final class PigAccessibilityService extends AccessibilityService {
         if (settings.isRandomJitter()) {
             tapX += (random.nextFloat() * 2f - 1f) * Math.min(5f, target.slotWidth * 0.35f);
             tapY += (random.nextFloat() * 2f - 1f) * Math.min(5f, target.slotWidth * 0.35f);
+        }
+        if (settings.isRoiEnabled() && windowManager != null) {
+            DisplayMetrics dm = new DisplayMetrics();
+            windowManager.getDefaultDisplay().getRealMetrics(dm);
+            float[] roi = settings.getRoiNormalized();
+            float minX = roi[0] * dm.widthPixels + 2f;
+            float maxX = roi[2] * dm.widthPixels - 2f;
+            float minY = roi[1] * dm.heightPixels + 2f;
+            float maxY = roi[3] * dm.heightPixels - 2f;
+            if (maxX > minX) {
+                tapX = Math.max(minX, Math.min(maxX, tapX));
+            }
+            if (maxY > minY) {
+                tapY = Math.max(minY, Math.min(maxY, tapY));
+            }
         }
         tapX = Math.max(1f, tapX);
         tapY = Math.max(1f, tapY);
@@ -589,6 +640,8 @@ public final class PigAccessibilityService extends AccessibilityService {
         // 1. Full-screen transparent green debug overlay.
         debugOverlayView = new DebugOverlayView(this);
         debugOverlayView.setOverlayEnabled(settings.isShowDebugBoxes());
+        float[] initRoi = settings.getRoiNormalized();
+        debugOverlayView.setRoiBounds(settings.isRoiEnabled(), initRoi[0], initRoi[1], initRoi[2], initRoi[3]);
         WindowManager.LayoutParams debugParams = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -657,6 +710,20 @@ public final class PigAccessibilityService extends AccessibilityService {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         statsLp.setMarginEnd(dp(8));
         pill.addView(statsTextView, statsLp);
+
+        // ROI region editor quick button
+        btnRoiView = makeMiniButton("区");
+        btnRoiView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openRoiEditor();
+            }
+        });
+        LinearLayout.LayoutParams roiLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        roiLp.setMarginEnd(dp(5));
+        pill.addView(btnRoiView, roiLp);
 
         // Debug boxes quick toggle
         btnDebugView = makeMiniButton("框");
@@ -751,8 +818,87 @@ public final class PigAccessibilityService extends AccessibilityService {
         return tv;
     }
 
+    private void openRoiEditor() {
+        if (windowManager == null) return;
+        // Pause auto-clicking while editing so taps never fight dragging.
+        if (running) {
+            stopAutoClick();
+        }
+        closeRoiEditor();
+        if (floatingPillView != null) {
+            floatingPillView.setVisibility(View.GONE);
+        }
+
+        RoiEditorView editor = new RoiEditorView(this, settings.getRoiNormalized(),
+                new RoiEditorView.Callback() {
+                    @Override
+                    public void onSave(float left, float top, float right, float bottom) {
+                        settings.setRoiNormalized(left, top, right, bottom);
+                        settings.setRoiEnabled(true);
+                        if (debugOverlayView != null) {
+                            debugOverlayView.setRoiBounds(true, left, top, right, bottom);
+                        }
+                        lastStatusText = String.format("已启用区域识别 (%d%%×%d%%)",
+                                Math.round((right - left) * 100f),
+                                Math.round((bottom - top) * 100f));
+                        closeRoiEditor();
+                        updateFloatingUi();
+                        notifyListener();
+                    }
+
+                    @Override
+                    public void onResetFull() {
+                        settings.setRoiEnabled(false);
+                        if (debugOverlayView != null) {
+                            float[] r = settings.getRoiNormalized();
+                            debugOverlayView.setRoiBounds(false, r[0], r[1], r[2], r[3]);
+                        }
+                        lastStatusText = "已恢复全屏识别";
+                        closeRoiEditor();
+                        updateFloatingUi();
+                        notifyListener();
+                    }
+
+                    @Override
+                    public void onCancel() {
+                        closeRoiEditor();
+                    }
+                });
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+        );
+        lp.gravity = Gravity.TOP | Gravity.START;
+        roiEditorView = editor;
+        try {
+            windowManager.addView(roiEditorView, lp);
+        } catch (Throwable ignored) {
+            roiEditorView = null;
+            if (floatingPillView != null) {
+                floatingPillView.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
+    private void closeRoiEditor() {
+        if (roiEditorView != null && windowManager != null) {
+            try { windowManager.removeView(roiEditorView); } catch (Throwable ignored) {}
+            roiEditorView = null;
+        }
+        if (floatingPillView != null) {
+            floatingPillView.setVisibility(View.VISIBLE);
+        }
+    }
+
     private void removeOverlays() {
         if (windowManager == null) return;
+        closeRoiEditor();
         if (debugOverlayView != null) {
             try { windowManager.removeView(debugOverlayView); } catch (Throwable ignored) {}
             debugOverlayView = null;
@@ -789,6 +935,19 @@ public final class PigAccessibilityService extends AccessibilityService {
                 btnToggleView.setBackground(toggleBg);
 
                 statsTextView.setText("猪:" + lastPigCount + " 鱼:" + lastFishCount + " 点:" + totalClickCount);
+
+                if (btnRoiView != null) {
+                    GradientDrawable roiBg = new GradientDrawable();
+                    roiBg.setCornerRadius(dp(12));
+                    if (settings.isRoiEnabled()) {
+                        btnRoiView.setTextColor(Color.parseColor("#FFE600"));
+                        roiBg.setColor(Color.parseColor("#332E14"));
+                    } else {
+                        btnRoiView.setTextColor(Color.parseColor("#8A948E"));
+                        roiBg.setColor(Color.parseColor("#262B28"));
+                    }
+                    btnRoiView.setBackground(roiBg);
+                }
 
                 GradientDrawable dbgBg = new GradientDrawable();
                 dbgBg.setCornerRadius(dp(12));

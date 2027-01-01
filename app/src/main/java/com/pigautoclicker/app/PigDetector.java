@@ -41,6 +41,9 @@ public final class PigDetector {
         /** Optional region in full-resolution screen coordinates to ignore (e.g. floating pill). */
         public boolean hasExcludeRect = false;
         public int excludeLeft, excludeTop, excludeRight, excludeBottom;
+        /** Optional region of interest in full-resolution coordinates; only detect inside this box. */
+        public boolean hasRoiRect = false;
+        public int roiLeft, roiTop, roiRight, roiBottom;
         /** Working grid target for the shorter image dimension. */
         public int targetShortSide = 480;
     }
@@ -161,15 +164,32 @@ public final class PigDetector {
             return new DetectionResult(Collections.<PigMatch>emptyList(), 0, width, height, 1f);
         }
 
-        int shortSide = Math.min(width, height);
+        // Resolve optional Region of Interest (ROI) crop in full-resolution pixel coordinates.
+        int roiL = 0;
+        int roiT = 0;
+        int roiR = width;
+        int roiB = height;
+        if (config.hasRoiRect) {
+            roiL = Math.max(0, Math.min(width - 1, config.roiLeft));
+            roiT = Math.max(0, Math.min(height - 1, config.roiTop));
+            roiR = Math.max(roiL + 1, Math.min(width, config.roiRight));
+            roiB = Math.max(roiT + 1, Math.min(height, config.roiBottom));
+        }
+        int cropW = roiR - roiL;
+        int cropH = roiB - roiT;
+        if (cropW < 16 || cropH < 16) {
+            return new DetectionResult(Collections.<PigMatch>emptyList(), 0, cropW, cropH, 1f);
+        }
+
+        int shortSide = Math.min(cropW, cropH);
         float scaleToWork = 1.0f;
         if (shortSide > config.targetShortSide && config.targetShortSide > 64) {
             scaleToWork = (float) config.targetShortSide / (float) shortSide;
         }
-        int sw = Math.max(1, Math.round(width * scaleToWork));
-        int sh = Math.max(1, Math.round(height * scaleToWork));
-        float scaleX = (float) width / (float) sw;
-        float scaleY = (float) height / (float) sh;
+        int sw = Math.max(1, Math.round(cropW * scaleToWork));
+        int sh = Math.max(1, Math.round(cropH * scaleToWork));
+        float scaleX = (float) cropW / (float) sw;
+        float scaleY = (float) cropH / (float) sh;
         float avgScale = 0.5f * (scaleX + scaleY);
         int total = sw * sh;
 
@@ -235,13 +255,13 @@ public final class PigDetector {
                 break;
         }
 
-        // Pass 1: Downsample and classify pixels in a single sweep.
+        // Pass 1: Downsample and classify pixels strictly inside the ROI crop.
         for (int wy = 0; wy < sh; wy++) {
-            int sy = Math.min(height - 1, (int) ((wy + 0.5f) * scaleY));
+            int sy = Math.min(roiB - 1, roiT + (int) ((wy + 0.5f) * scaleY));
             int srcRow = sy * width;
             int dstRow = wy * sw;
             for (int wx = 0; wx < sw; wx++) {
-                int sx = Math.min(width - 1, (int) ((wx + 0.5f) * scaleX));
+                int sx = Math.min(roiR - 1, roiL + (int) ((wx + 0.5f) * scaleX));
                 int c = argb[srcRow + sx];
                 int r = (c >>> 16) & 0xFF;
                 int g = (c >>> 8) & 0xFF;
@@ -272,7 +292,7 @@ public final class PigDetector {
 
         List<PigMatch> keptPigs = Collections.emptyList();
         if (config.detectPigs) {
-            keptPigs = detectPigsInternal(sw, sh, scaleX, scaleY, avgScale, config,
+            keptPigs = detectPigsInternal(sw, sh, roiL, roiT, roiR, roiB, scaleX, scaleY, avgScale, config,
                     minElong, minFill, minPinkRing, minSidePink,
                     eyeDeltaG, eyeDeltaB, minEyeRatio, maxEyeOtherRatio, minPupilHits);
         }
@@ -280,7 +300,7 @@ public final class PigDetector {
         List<PigMatch> keptFish = Collections.emptyList();
         if (config.detectFish) {
             java.util.Arrays.fill(visited, 0, total, (byte) 0);
-            keptFish = detectFishInternal(sw, sh, scaleX, scaleY, avgScale, config,
+            keptFish = detectFishInternal(sw, sh, roiL, roiT, roiR, roiB, scaleX, scaleY, avgScale, config,
                     fishMinElong, fishMaxElong, fishMinOrangeRatio, fishMinTailRatio, fishMinCreamRatio);
         }
 
@@ -298,16 +318,19 @@ public final class PigDetector {
         return new DetectionResult(all, elapsedMs, sw, sh, avgScale);
     }
 
-    private List<PigMatch> detectPigsInternal(int sw, int sh, float scaleX, float scaleY, float avgScale,
+    private List<PigMatch> detectPigsInternal(int sw, int sh,
+                                              int roiL, int roiT, int roiR, int roiB,
+                                              float scaleX, float scaleY, float avgScale,
                                               Config config, float minElong, float minFill,
                                               float minPinkRing, float minSidePink,
                                               int eyeDeltaG, int eyeDeltaB,
                                               float minEyeRatio, float maxEyeOtherRatio, int minPupilHits) {
         int workShort = Math.min(sw, sh);
         int minSlotArea = Math.max(8, (int) (workShort * workShort * 0.000045f));
-        int maxSlotArea = Math.max(800, (int) (workShort * workShort * 0.009f));
+        float maxAreaFrac = config.hasRoiRect ? 0.045f : 0.009f;
+        int maxSlotArea = Math.max(800, (int) (workShort * workShort * maxAreaFrac));
         float minSlotLen = Math.max(7.0f, workShort * 0.016f);
-        float maxSlotLen = workShort * 0.32f;
+        float maxSlotLen = workShort * (config.hasRoiRect ? 0.55f : 0.32f);
 
         List<PigMatch> candidates = new ArrayList<>();
 
@@ -366,8 +389,11 @@ public final class PigDetector {
                 double cx = sumX / compSize;
                 double cy = sumY / compSize;
 
-                float origX = (float) (cx * scaleX);
-                float origY = (float) (cy * scaleY);
+                float origX = roiL + (float) (cx * scaleX);
+                float origY = roiT + (float) (cy * scaleY);
+                if (origX < roiL || origX > roiR || origY < roiT || origY > roiB) {
+                    continue;
+                }
                 if (isExcluded(config, origX, origY)) {
                     continue;
                 }
@@ -501,17 +527,18 @@ public final class PigDetector {
         return applyNms(candidates, 1.85f);
     }
 
-    private List<PigMatch> detectFishInternal(int sw, int sh, float scaleX, float scaleY, float avgScale,
+    private List<PigMatch> detectFishInternal(int sw, int sh,
+                                              int roiL, int roiT, int roiR, int roiB,
+                                              float scaleX, float scaleY, float avgScale,
                                               Config config, float minElong, float maxElong,
                                               float minOrangeRatio, float minTailOrangeRatio,
                                               float minCreamRatio) {
         int workShort = Math.min(sw, sh);
-        // Scale-invariant blue dorsal body bounds relative to working short side.
-        // Supports small fish on full phone screens (~50px+ blue region) up to zoomed close-ups.
         int minBlueArea = Math.max(45, (int) (workShort * workShort * 0.00025f));
-        int maxBlueArea = Math.max(12000, (int) (workShort * workShort * 0.25f));
+        float maxBlueFrac = config.hasRoiRect ? 0.45f : 0.25f;
+        int maxBlueArea = Math.max(12000, (int) (workShort * workShort * maxBlueFrac));
         float minBlueLen = Math.max(14.0f, workShort * 0.032f);
-        float maxBlueLen = Math.max(sw, sh) * 0.85f;
+        float maxBlueLen = Math.max(sw, sh) * 0.90f;
 
         List<PigMatch> candidates = new ArrayList<>();
 
@@ -662,8 +689,11 @@ public final class PigDetector {
                 float bodyCx = (float) cx + shiftV * shape.vx;
                 float bodyCy = (float) cy + shiftV * shape.vy;
 
-                float origX = bodyCx * scaleX;
-                float origY = bodyCy * scaleY;
+                float origX = roiL + bodyCx * scaleX;
+                float origY = roiT + bodyCy * scaleY;
+                if (origX < roiL || origX > roiR || origY < roiT || origY > roiB) {
+                    continue;
+                }
                 if (isExcluded(config, origX, origY)) {
                     continue;
                 }
