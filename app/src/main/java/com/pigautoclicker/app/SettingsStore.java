@@ -11,6 +11,8 @@ public final class SettingsStore {
     private static final String PREFS_NAME = "pig_auto_clicker_prefs";
 
     private static final String KEY_SENSITIVITY = "sensitivity";
+    private static final String KEY_DETECT_PIGS = "detect_pigs";
+    private static final String KEY_DETECT_FISH = "detect_fish";
     private static final String KEY_REQUIRE_EYES = "require_eyes";
     private static final String KEY_BATCH_CLICK_ALL = "batch_click_all";
     private static final String KEY_SHOW_DEBUG_BOXES = "show_debug_boxes";
@@ -25,6 +27,22 @@ public final class SettingsStore {
 
     public SettingsStore(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public boolean isDetectPigs() {
+        return prefs.getBoolean(KEY_DETECT_PIGS, true);
+    }
+
+    public void setDetectPigs(boolean v) {
+        prefs.edit().putBoolean(KEY_DETECT_PIGS, v).apply();
+    }
+
+    public boolean isDetectFish() {
+        return prefs.getBoolean(KEY_DETECT_FISH, true);
+    }
+
+    public void setDetectFish(boolean v) {
+        prefs.edit().putBoolean(KEY_DETECT_FISH, v).apply();
     }
 
     public PigDetector.Sensitivity getSensitivity() {

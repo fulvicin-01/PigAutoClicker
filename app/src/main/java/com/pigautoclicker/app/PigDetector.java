@@ -6,25 +6,26 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Pure Java, zero-dependency detector for top-down 3D piggy banks.
+ * Pure Java, zero-dependency detector for top-down 3D piggy banks and blue/orange fish.
  *
- * Strategy (rotation-invariant, scale-invariant, overlap-tolerant):
- *  1. Downscale the input frame to a compact working resolution (~480 px short side).
- *  2. Classify pixels into three binary masks:
- *       - pinkMask: salmon/pink piggy body
- *       - darkMask: dark maroon/black coin slot
- *       - eyeMask:  bright cream/white eye spheres
- *  3. Find 8-connected components of darkMask that match an elongated, solid bar
- *     (the coin slot on the pig's back). Using the coin slot naturally separates
- *     pigs even when their snouts, ears, or bodies touch/overlap.
- *  4. Run 2D PCA on each slot component to get exact orientation, length, width,
- *     elongation, and rectangular fill ratio.
- *  5. Verify scale-invariant pink surround rings + perpendicular flanks around the slot.
- *  6. Verify eye-white presence asymmetrically at one end (+u or -u) along the slot axis
- *     so pink UI buttons with dark text are rejected and pig orientation is recovered.
- *  7. Apply Non-Maximum Suppression (NMS) and map coordinates back to full resolution.
+ * Pig strategy (rotation-invariant, scale-invariant, overlap-tolerant):
+ *  - Detect dark maroon/black elongated coin slots via 8-connected components + 2D PCA.
+ *  - Verify multi-ring pink body surround + perpendicular pink flanks.
+ *  - Verify asymmetric head-end eye whites & pupils relative to local pink body color.
+ *
+ * Fish strategy (rotation-invariant, mirror-invariant, scale-invariant):
+ *  - Detect vivid blue/cyan dorsal body via 8-connected components + 2D PCA.
+ *  - Verify adjacent saturated orange tail/fins (with tail asymmetry giving exact head direction).
+ *  - Verify adjacent cream belly flank and shift tap center onto the full fish body center.
+ *  - Strictly reject pure bright green (#00E676), yellow (#FFE600), and lime (#C6FF00)
+ *    so the app's own debug overlay never triggers self-detection.
  */
 public final class PigDetector {
+
+    public enum TargetType {
+        PIG,
+        FISH
+    }
 
     public enum Sensitivity {
         STRICT,
@@ -34,6 +35,8 @@ public final class PigDetector {
 
     public static final class Config {
         public Sensitivity sensitivity = Sensitivity.BALANCED;
+        public boolean detectPigs = true;
+        public boolean detectFish = true;
         public boolean requireEyes = true;
         /** Optional region in full-resolution screen coordinates to ignore (e.g. floating pill). */
         public boolean hasExcludeRect = false;
@@ -43,20 +46,22 @@ public final class PigDetector {
     }
 
     public static final class PigMatch {
+        /** Detected object type (piggy bank or fish). */
+        public final TargetType type;
         /** Center in original image coordinates (ideal tap point). */
         public final float x;
         public final float y;
-        /** Estimated full-resolution coin slot length. */
+        /** Estimated full-resolution primary feature length (coin slot for pig, blue back for fish). */
         public final float slotLength;
-        /** Estimated full-resolution coin slot width. */
+        /** Estimated full-resolution primary feature width. */
         public final float slotWidth;
         /** Estimated full-resolution body radius (for overlay drawing). */
         public final float bodyRadius;
-        /** Principal slot angle in radians, directed from tail -> head. */
+        /** Orientation angle in radians, directed from tail -> head. */
         public final float headAngleRad;
-        /** Fraction of pink pixels around the coin slot (0..1). */
+        /** Primary body color score (pink surround for pig, orange-fin score for fish). */
         public final float pinkScore;
-        /** Relative eye-white score on the detected head side (0..1+). */
+        /** Secondary feature score (eye-white ratio for pig, cream-belly ratio for fish). */
         public final float eyeScore;
         /** Overall confidence score (0..1). */
         public final float confidence;
@@ -64,6 +69,14 @@ public final class PigDetector {
         public PigMatch(float x, float y, float slotLength, float slotWidth,
                         float bodyRadius, float headAngleRad,
                         float pinkScore, float eyeScore, float confidence) {
+            this(TargetType.PIG, x, y, slotLength, slotWidth, bodyRadius,
+                    headAngleRad, pinkScore, eyeScore, confidence);
+        }
+
+        public PigMatch(TargetType type, float x, float y, float slotLength, float slotWidth,
+                        float bodyRadius, float headAngleRad,
+                        float pinkScore, float eyeScore, float confidence) {
+            this.type = type != null ? type : TargetType.PIG;
             this.x = x;
             this.y = y;
             this.slotLength = slotLength;
@@ -111,6 +124,8 @@ public final class PigDetector {
     // Reusable scratch buffers to keep GC churn near zero on repeated scans.
     private byte[] pinkMask = new byte[0];
     private byte[] darkMask = new byte[0];
+    private byte[] blueMask = new byte[0];
+    private byte[] orangeMask = new byte[0];
     private byte[] visited = new byte[0];
     private int[] queue = new int[0];
     private int[] compBuf = new int[0];
@@ -120,6 +135,8 @@ public final class PigDetector {
         if (pinkMask.length < size) {
             pinkMask = new byte[size];
             darkMask = new byte[size];
+            blueMask = new byte[size];
+            orangeMask = new byte[size];
             visited = new byte[size];
             queue = new int[size];
             compBuf = new int[size];
@@ -130,7 +147,7 @@ public final class PigDetector {
     }
 
     /**
-     * Detect pigs in an ARGB pixel array (0xAARRGGBB).
+     * Detect pigs and/or fish in an ARGB pixel array (0xAARRGGBB).
      */
     public DetectionResult detect(int[] argb, int width, int height, Config config) {
         long startNs = System.nanoTime();
@@ -139,6 +156,9 @@ public final class PigDetector {
         }
         if (config == null) {
             config = new Config();
+        }
+        if (!config.detectPigs && !config.detectFish) {
+            return new DetectionResult(Collections.<PigMatch>emptyList(), 0, width, height, 1f);
         }
 
         int shortSide = Math.min(width, height);
@@ -155,11 +175,16 @@ public final class PigDetector {
 
         ensureCapacity(total);
 
-        // Thresholds tuned by sensitivity preset.
+        // Pig thresholds
         final int pinkMinR, pinkMinG, pinkMinB, pinkMinRG, pinkMinRB, pinkMaxGBDiff;
         final int darkMaxR, darkMaxG, darkMaxB;
         final int eyeDeltaG, eyeDeltaB, minPupilHits;
         final float minElong, minFill, minPinkRing, minSidePink, minEyeRatio, maxEyeOtherRatio;
+
+        // Fish thresholds
+        final int blueMinB, blueMinBR, blueMinGR, blueMaxGBGap;
+        final int orangeMinR, orangeMinG, orangeMaxG, orangeMaxB, orangeMinRG, orangeMinGB;
+        final float fishMinElong, fishMaxElong, fishMinOrangeRatio, fishMinTailRatio, fishMinCreamRatio;
 
         switch (config.sensitivity) {
             case STRICT:
@@ -170,6 +195,12 @@ public final class PigDetector {
                 minElong = 2.8f; minFill = 0.52f;
                 minPinkRing = 0.72f; minSidePink = 0.75f;
                 minEyeRatio = 0.025f; maxEyeOtherRatio = 0.35f;
+
+                blueMinB = 78; blueMinBR = 30; blueMinGR = 16; blueMaxGBGap = 24;
+                orangeMinR = 178; orangeMinG = 70; orangeMaxG = 168; orangeMaxB = 108;
+                orangeMinRG = 52; orangeMinGB = 30;
+                fishMinElong = 1.65f; fishMaxElong = 6.5f;
+                fishMinOrangeRatio = 0.045f; fishMinTailRatio = 0.06f; fishMinCreamRatio = 0.05f;
                 break;
             case SENSITIVE:
                 pinkMinR = 115; pinkMinG = 60; pinkMinB = 48;
@@ -179,6 +210,12 @@ public final class PigDetector {
                 minElong = 2.0f; minFill = 0.40f;
                 minPinkRing = 0.52f; minSidePink = 0.60f;
                 minEyeRatio = 0.012f; maxEyeOtherRatio = 0.55f;
+
+                blueMinB = 54; blueMinBR = 14; blueMinGR = 5; blueMaxGBGap = 38;
+                orangeMinR = 140; orangeMinG = 50; orangeMaxG = 185; orangeMaxB = 128;
+                orangeMinRG = 34; orangeMinGB = 18;
+                fishMinElong = 1.35f; fishMaxElong = 8.5f;
+                fishMinOrangeRatio = 0.018f; fishMinTailRatio = 0.025f; fishMinCreamRatio = 0.02f;
                 break;
             case BALANCED:
             default:
@@ -189,10 +226,16 @@ public final class PigDetector {
                 minElong = 2.3f; minFill = 0.46f;
                 minPinkRing = 0.62f; minSidePink = 0.68f;
                 minEyeRatio = 0.018f; maxEyeOtherRatio = 0.45f;
+
+                blueMinB = 64; blueMinBR = 20; blueMinGR = 8; blueMaxGBGap = 30;
+                orangeMinR = 158; orangeMinG = 58; orangeMaxG = 178; orangeMaxB = 120;
+                orangeMinRG = 42; orangeMinGB = 24;
+                fishMinElong = 1.45f; fishMaxElong = 7.5f;
+                fishMinOrangeRatio = 0.028f; fishMinTailRatio = 0.04f; fishMinCreamRatio = 0.03f;
                 break;
         }
 
-        // Pass 1: Downsample and classify pixels.
+        // Pass 1: Downsample and classify pixels in a single sweep.
         for (int wy = 0; wy < sh; wy++) {
             int sy = Math.min(height - 1, (int) ((wy + 0.5f) * scaleY));
             int srcRow = sy * width;
@@ -206,22 +249,61 @@ public final class PigDetector {
                 int idx = dstRow + wx;
                 workRgb[idx] = c;
 
-                // Pink body: warm salmon-pink, bright, G and B relatively close.
-                int gbDiff = g >= b ? (g - b) : (b - g);
-                pinkMask[idx] = (r >= pinkMinR && g >= pinkMinG && b >= pinkMinB
-                        && r > g + pinkMinRG && r > b + pinkMinRB
-                        && gbDiff <= pinkMaxGBDiff) ? (byte) 1 : (byte) 0;
+                if (config.detectPigs) {
+                    int gbDiff = g >= b ? (g - b) : (b - g);
+                    pinkMask[idx] = (r >= pinkMinR && g >= pinkMinG && b >= pinkMinB
+                            && r > g + pinkMinRG && r > b + pinkMinRB
+                            && gbDiff <= pinkMaxGBDiff) ? (byte) 1 : (byte) 0;
+                    darkMask[idx] = (r <= darkMaxR && g <= darkMaxG && b <= darkMaxB
+                            && r + 15 >= g) ? (byte) 1 : (byte) 0;
+                }
 
-                // Coin slot: dark maroon/brown/black, red usually >= green.
-                darkMask[idx] = (r <= darkMaxR && g <= darkMaxG && b <= darkMaxB
-                        && r + 15 >= g) ? (byte) 1 : (byte) 0;
+                if (config.detectFish) {
+                    // Pure green debug ring (#00E676) fails (b >= g - blueMaxGBGap).
+                    blueMask[idx] = (b >= blueMinB && b > r + blueMinBR && g > r + blueMinGR
+                            && b >= g - blueMaxGBGap) ? (byte) 1 : (byte) 0;
+                    // Pig pink fails (g - b >= orangeMinGB); yellow overlay (#FFE600) fails (g <= orangeMaxG).
+                    orangeMask[idx] = (r >= orangeMinR && g >= orangeMinG && g <= orangeMaxG
+                            && b <= orangeMaxB && (r - g) >= orangeMinRG && (g - b) >= orangeMinGB)
+                            ? (byte) 1 : (byte) 0;
+                }
             }
         }
 
+        List<PigMatch> keptPigs = Collections.emptyList();
+        if (config.detectPigs) {
+            keptPigs = detectPigsInternal(sw, sh, scaleX, scaleY, avgScale, config,
+                    minElong, minFill, minPinkRing, minSidePink,
+                    eyeDeltaG, eyeDeltaB, minEyeRatio, maxEyeOtherRatio, minPupilHits);
+        }
+
+        List<PigMatch> keptFish = Collections.emptyList();
+        if (config.detectFish) {
+            java.util.Arrays.fill(visited, 0, total, (byte) 0);
+            keptFish = detectFishInternal(sw, sh, scaleX, scaleY, avgScale, config,
+                    fishMinElong, fishMaxElong, fishMinOrangeRatio, fishMinTailRatio, fishMinCreamRatio);
+        }
+
+        List<PigMatch> all = new ArrayList<>(keptPigs.size() + keptFish.size());
+        all.addAll(keptPigs);
+        all.addAll(keptFish);
+        Collections.sort(all, new Comparator<PigMatch>() {
+            @Override
+            public int compare(PigMatch a, PigMatch b) {
+                return Float.compare(b.confidence, a.confidence);
+            }
+        });
+
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        return new DetectionResult(all, elapsedMs, sw, sh, avgScale);
+    }
+
+    private List<PigMatch> detectPigsInternal(int sw, int sh, float scaleX, float scaleY, float avgScale,
+                                              Config config, float minElong, float minFill,
+                                              float minPinkRing, float minSidePink,
+                                              int eyeDeltaG, int eyeDeltaB,
+                                              float minEyeRatio, float maxEyeOtherRatio, int minPupilHits) {
         int workShort = Math.min(sw, sh);
-        // Scale-invariant coin-slot bounds relative to working short side.
-        // At 480px short side, a typical pig slot is ~24px long (~85px^2).
-        // Allow pigs roughly from 0.35x to 3.0x that size!
         int minSlotArea = Math.max(8, (int) (workShort * workShort * 0.000045f));
         int maxSlotArea = Math.max(800, (int) (workShort * workShort * 0.009f));
         float minSlotLen = Math.max(7.0f, workShort * 0.016f);
@@ -229,7 +311,6 @@ public final class PigDetector {
 
         List<PigMatch> candidates = new ArrayList<>();
 
-        // Pass 2: Connected components on darkMask (8-connected).
         for (int wy = 1; wy < sh - 1; wy++) {
             int row = wy * sw;
             for (int wx = 1; wx < sw - 1; wx++) {
@@ -260,24 +341,8 @@ public final class PigDetector {
                     sumX += cx;
                     sumY += cy;
 
-                    // Early skip if component grows far larger than any coin slot.
                     if (compSize > maxSlotArea) {
-                        while (qHead < qTail) {
-                            int c2 = queue[qHead++];
-                            int y2 = c2 / sw;
-                            int x2 = c2 - y2 * sw;
-                            for (int d = 0; d < 8; d++) {
-                                int nx = x2 + DX8[d];
-                                int ny = y2 + DY8[d];
-                                if (nx >= 0 && nx < sw && ny >= 0 && ny < sh) {
-                                    int ni = ny * sw + nx;
-                                    if (darkMask[ni] != 0 && visited[ni] == 0) {
-                                        visited[ni] = 1;
-                                        queue[qTail++] = ni;
-                                    }
-                                }
-                            }
-                        }
+                        drainComponent(darkMask, sw, sh, qHead, qTail);
                         break;
                     }
 
@@ -301,72 +366,20 @@ public final class PigDetector {
                 double cx = sumX / compSize;
                 double cy = sumY / compSize;
 
-                // Optional exclusion rect check (skip our own floating control pill).
                 float origX = (float) (cx * scaleX);
                 float origY = (float) (cy * scaleY);
-                if (config.hasExcludeRect
-                        && origX >= config.excludeLeft && origX <= config.excludeRight
-                        && origY >= config.excludeTop && origY <= config.excludeBottom) {
+                if (isExcluded(config, origX, origY)) {
                     continue;
                 }
 
-                // 2D covariance PCA for exact orientation & elongation.
-                double mxx = 0, myy = 0, mxy = 0;
-                for (int i = 0; i < compSize; i++) {
-                    int idx = compBuf[i];
-                    int py = idx / sw;
-                    int px = idx - py * sw;
-                    double dx = px - cx;
-                    double dy = py - cy;
-                    mxx += dx * dx;
-                    myy += dy * dy;
-                    mxy += dx * dy;
-                }
-                mxx /= compSize;
-                myy /= compSize;
-                mxy /= compSize;
-
-                double halfTr = 0.5 * (mxx + myy);
-                double det = mxx * myy - mxy * mxy;
-                double disc = Math.sqrt(Math.max(0.0, halfTr * halfTr - det));
-                double l1 = halfTr + disc;
-                double l2 = Math.max(0.15, halfTr - disc);
-                float elong = (float) Math.sqrt(l1 / l2);
-
-                if (elong < minElong || elong > 16.0f) {
+                PcaShape shape = computePcaShape(sw, compSize, cx, cy);
+                if (shape.elong < minElong || shape.elong > 16.0f) {
                     continue;
                 }
-
-                double angle = 0.5 * Math.atan2(2.0 * mxy, mxx - myy);
-                float ux = (float) Math.cos(angle);
-                float uy = (float) Math.sin(angle);
-                float vx = -uy;
-                float vy = ux;
-
-                // Project pixels onto principal axes to measure rotated bbox length/width/fill.
-                float minU = Float.MAX_VALUE, maxU = -Float.MAX_VALUE;
-                float minV = Float.MAX_VALUE, maxV = -Float.MAX_VALUE;
-                for (int i = 0; i < compSize; i++) {
-                    int idx = compBuf[i];
-                    int py = idx / sw;
-                    int px = idx - py * sw;
-                    float dx = (float) (px - cx);
-                    float dy = (float) (py - cy);
-                    float u = dx * ux + dy * uy;
-                    float v = dx * vx + dy * vy;
-                    if (u < minU) minU = u;
-                    if (u > maxU) maxU = u;
-                    if (v < minV) minV = v;
-                    if (v > maxV) maxV = v;
-                }
-
-                float rotLen = (maxU - minU) + 1.0f;
-                float rotWid = (maxV - minV) + 1.0f;
-                if (rotLen < minSlotLen || rotLen > maxSlotLen) {
+                if (shape.rotLen < minSlotLen || shape.rotLen > maxSlotLen) {
                     continue;
                 }
-
-                float fill = compSize / (rotLen * rotWid);
+                float fill = compSize / (shape.rotLen * shape.rotWid);
                 if (fill < minFill) {
                     continue;
                 }
@@ -378,12 +391,12 @@ public final class PigDetector {
                 float[] uFrac = {-0.30f, -0.10f, 0.10f, 0.30f};
                 float[] vMult = {0.26f, 0.45f, 0.68f};
                 for (float uf : uFrac) {
-                    float du = uf * rotLen;
+                    float du = uf * shape.rotLen;
                     for (float vm : vMult) {
-                        float dv = vm * rotLen;
+                        float dv = vm * shape.rotLen;
                         for (int s = -1; s <= 1; s += 2) {
-                            int rx = Math.round((float) cx + du * ux + (s * dv) * vx);
-                            int ry = Math.round((float) cy + du * uy + (s * dv) * vy);
+                            int rx = Math.round((float) cx + du * shape.ux + (s * dv) * shape.vx);
+                            int ry = Math.round((float) cy + du * shape.uy + (s * dv) * shape.vy);
                             if (rx >= 0 && rx < sw && ry >= 0 && ry < sh) {
                                 int idx = ry * sw + rx;
                                 sideTot++;
@@ -406,17 +419,15 @@ public final class PigDetector {
                     continue;
                 }
 
-                // Local pink body baseline color makes eye detection robust to Night Light / brightness!
                 int bodyAvgR = (int) (sumBodyR / sideOk);
                 int bodyAvgG = (int) (sumBodyG / sideOk);
                 int bodyAvgB = (int) (sumBodyB / sideOk);
 
-                // Verify multi-ring pink surround scaled by slot length (tolerant of edges & overlaps).
                 int ringOk = 0;
                 int ringTot = 0;
                 float[] ringMults = {0.42f, 0.72f, 0.96f};
                 for (float mult : ringMults) {
-                    float rad = rotLen * mult;
+                    float rad = shape.rotLen * mult;
                     for (int k = 0; k < RING_ANGLES; k++) {
                         int rx = Math.round((float) cx + rad * COS_RING[k]);
                         int ry = Math.round((float) cy + rad * SIN_RING[k]);
@@ -433,23 +444,20 @@ public final class PigDetector {
                     continue;
                 }
 
-                // Verify head-end eye whites asymmetrically (+u vs -u), relative to local pink body.
                 int minEyeR = Math.max(150, bodyAvgR - 18);
                 int minEyeG = Math.min(242, bodyAvgG + eyeDeltaG);
                 int minEyeB = Math.min(238, bodyAvgB + eyeDeltaB);
 
-                EyeStats posEye = measureEyeRegion(sw, sh, (float) cx, (float) cy, ux, uy, vx, vy,
-                        rotLen, +1f, minEyeR, minEyeG, minEyeB);
-                EyeStats negEye = measureEyeRegion(sw, sh, (float) cx, (float) cy, ux, uy, vx, vy,
-                        rotLen, -1f, minEyeR, minEyeG, minEyeB);
+                EyeStats posEye = measureEyeRegion(sw, sh, (float) cx, (float) cy,
+                        shape.ux, shape.uy, shape.vx, shape.vy, shape.rotLen, +1f, minEyeR, minEyeG, minEyeB);
+                EyeStats negEye = measureEyeRegion(sw, sh, (float) cx, (float) cy,
+                        shape.ux, shape.uy, shape.vx, shape.vy, shape.rotLen, -1f, minEyeR, minEyeG, minEyeB);
 
                 float bestEyeRatio = Math.max(posEye.whiteRatio, negEye.whiteRatio);
                 float otherEyeRatio = Math.min(posEye.whiteRatio, negEye.whiteRatio);
                 boolean headPositive = posEye.whiteRatio >= negEye.whiteRatio;
                 int bestPupil = headPositive ? posEye.darkCount : negEye.darkCount;
 
-                // Real pigs have bright eye whites + dark pupils/nostrils at the head end,
-                // and ~0 white at the tail end (eliminates white-backed UI decoys too!).
                 if (config.requireEyes) {
                     if (bestEyeRatio < minEyeRatio) {
                         continue;
@@ -462,27 +470,27 @@ public final class PigDetector {
                     }
                 }
 
-                // Verify rear end stays pink (tail end isn't a hard-cut UI banner).
                 float tailSign = headPositive ? -1f : +1f;
-                float rearPink = sampleTailPink(sw, sh, (float) cx, (float) cy, ux, uy, vx, vy, rotLen, tailSign);
+                float rearPink = sampleTailPink(sw, sh, (float) cx, (float) cy,
+                        shape.ux, shape.uy, shape.vx, shape.vy, shape.rotLen, tailSign);
                 if (rearPink < 0.45f) {
                     continue;
                 }
 
-                float headAngle = (float) (headPositive ? angle : angle + Math.PI);
-                // Normalize confidence into 0..1.
-                float elongScore = clamp01(1.0f - Math.abs(elong - 5.5f) / 6.0f);
+                float headAngle = (float) (headPositive ? shape.angleRad : shape.angleRad + Math.PI);
+                float elongScore = clamp01(1.0f - Math.abs(shape.elong - 5.5f) / 6.0f);
                 float eyeConf = clamp01(bestEyeRatio / 0.075f);
                 float asymScore = bestEyeRatio > 0.001f ? clamp01(1.0f - otherEyeRatio / bestEyeRatio) : 0.0f;
                 float confidence = config.requireEyes
                         ? clamp01(0.32f * pinkRing + 0.20f * sidePink + 0.14f * elongScore + 0.22f * eyeConf + 0.12f * asymScore)
                         : clamp01(0.45f * pinkRing + 0.30f * sidePink + 0.25f * elongScore);
 
-                float slotLenOrig = rotLen * avgScale;
-                float slotWidOrig = rotWid * avgScale;
+                float slotLenOrig = shape.rotLen * avgScale;
+                float slotWidOrig = shape.rotWid * avgScale;
                 float bodyRadiusOrig = slotLenOrig * 1.65f;
 
                 candidates.add(new PigMatch(
+                        TargetType.PIG,
                         origX, origY,
                         slotLenOrig, slotWidOrig, bodyRadiusOrig,
                         headAngle, pinkRing, bestEyeRatio, confidence
@@ -490,21 +498,304 @@ public final class PigDetector {
             }
         }
 
-        // Pass 3: Sort by confidence descending and apply NMS.
+        return applyNms(candidates, 1.85f);
+    }
+
+    private List<PigMatch> detectFishInternal(int sw, int sh, float scaleX, float scaleY, float avgScale,
+                                              Config config, float minElong, float maxElong,
+                                              float minOrangeRatio, float minTailOrangeRatio,
+                                              float minCreamRatio) {
+        int workShort = Math.min(sw, sh);
+        // Scale-invariant blue dorsal body bounds relative to working short side.
+        // Supports small fish on full phone screens (~50px+ blue region) up to zoomed close-ups.
+        int minBlueArea = Math.max(45, (int) (workShort * workShort * 0.00025f));
+        int maxBlueArea = Math.max(12000, (int) (workShort * workShort * 0.25f));
+        float minBlueLen = Math.max(14.0f, workShort * 0.032f);
+        float maxBlueLen = Math.max(sw, sh) * 0.85f;
+
+        List<PigMatch> candidates = new ArrayList<>();
+
+        for (int wy = 0; wy < sh; wy++) {
+            int row = wy * sw;
+            for (int wx = 0; wx < sw; wx++) {
+                int start = row + wx;
+                if (blueMask[start] == 0 || visited[start] != 0) {
+                    continue;
+                }
+
+                int qHead = 0;
+                int qTail = 0;
+                int compSize = 0;
+                visited[start] = 1;
+                queue[qTail++] = start;
+
+                double sumX = 0, sumY = 0;
+                while (qHead < qTail) {
+                    int cur = queue[qHead++];
+                    int cy = cur / sw;
+                    int cx = cur - cy * sw;
+                    if (compSize < compBuf.length) {
+                        compBuf[compSize++] = cur;
+                    }
+                    sumX += cx;
+                    sumY += cy;
+
+                    if (compSize > maxBlueArea) {
+                        drainComponent(blueMask, sw, sh, qHead, qTail);
+                        break;
+                    }
+
+                    for (int d = 0; d < 8; d++) {
+                        int nx = cx + DX8[d];
+                        int ny = cy + DY8[d];
+                        if (nx >= 0 && nx < sw && ny >= 0 && ny < sh) {
+                            int ni = ny * sw + nx;
+                            if (blueMask[ni] != 0 && visited[ni] == 0) {
+                                visited[ni] = 1;
+                                queue[qTail++] = ni;
+                            }
+                        }
+                    }
+                }
+
+                if (compSize < minBlueArea || compSize > maxBlueArea) {
+                    continue;
+                }
+
+                double cx = sumX / compSize;
+                double cy = sumY / compSize;
+                PcaShape shape = computePcaShape(sw, compSize, cx, cy);
+                if (shape.elong < minElong || shape.elong > maxElong) {
+                    continue;
+                }
+                if (shape.rotLen < minBlueLen || shape.rotLen > maxBlueLen) {
+                    continue;
+                }
+
+                // Sample padded box around the blue body to locate orange fins/tail and cream belly.
+                int uLim = Math.max(4, Math.round(shape.rotLen * 0.90f));
+                int vLim = Math.max(4, Math.round(shape.rotLen * 0.56f));
+                int step = Math.max(1, Math.round(shape.rotLen / 34.0f));
+
+                int totalSamples = 0;
+                int orangeTotal = 0;
+                int orangePosU = 0, posUSamples = 0;
+                int orangeNegU = 0, negUSamples = 0;
+                int creamPosV = 0, posVSamples = 0;
+                int creamNegV = 0, negVSamples = 0;
+                int eyeDarkHits = 0;
+
+                float tailCutU = shape.rotLen * 0.28f;
+                float bellyMaxU = shape.rotLen * 0.45f;
+                float bellyMinV = shape.rotWid * 0.14f;
+
+                for (int du = -uLim; du <= uLim; du += step) {
+                    float bx = (float) cx + du * shape.ux;
+                    float by = (float) cy + du * shape.uy;
+                    for (int dv = -vLim; dv <= vLim; dv += step) {
+                        int rx = Math.round(bx + dv * shape.vx);
+                        int ry = Math.round(by + dv * shape.vy);
+                        if (rx < 0 || rx >= sw || ry < 0 || ry >= sh) {
+                            continue;
+                        }
+                        int idx = ry * sw + rx;
+                        totalSamples++;
+
+                        boolean isOrange = orangeMask[idx] != 0;
+                        if (isOrange) {
+                            orangeTotal++;
+                        }
+                        if (du > tailCutU) {
+                            posUSamples++;
+                            if (isOrange) orangePosU++;
+                        } else if (du < -tailCutU) {
+                            negUSamples++;
+                            if (isOrange) orangeNegU++;
+                        }
+
+                        int c = workRgb[idx];
+                        int r = (c >>> 16) & 0xFF;
+                        int g = (c >>> 8) & 0xFF;
+                        int b = c & 0xFF;
+                        if (r <= 65 && g <= 65 && b <= 75) {
+                            eyeDarkHits++;
+                        }
+                        // Cream belly is bright warm ivory (tolerant of slight lighting shift).
+                        boolean isCream = (r >= 155 && g >= 125 && b >= 85
+                                && r >= g - 10 && g >= b + 6 && (r - b) <= 115);
+                        if (Math.abs(du) <= bellyMaxU) {
+                            if (dv > bellyMinV) {
+                                posVSamples++;
+                                if (isCream) creamPosV++;
+                            } else if (dv < -bellyMinV) {
+                                negVSamples++;
+                                if (isCream) creamNegV++;
+                            }
+                        }
+                    }
+                }
+
+                if (totalSamples < 16) {
+                    continue;
+                }
+
+                float orangeRatio = (float) orangeTotal / (float) totalSamples;
+                float posTailRatio = posUSamples > 0 ? ((float) orangePosU / (float) posUSamples) : 0f;
+                float negTailRatio = negUSamples > 0 ? ((float) orangeNegU / (float) negUSamples) : 0f;
+                float bestTailRatio = Math.max(posTailRatio, negTailRatio);
+
+                if (orangeRatio < minOrangeRatio || bestTailRatio < minTailOrangeRatio) {
+                    continue;
+                }
+
+                float posCreamRatio = posVSamples > 0 ? ((float) creamPosV / (float) posVSamples) : 0f;
+                float negCreamRatio = negVSamples > 0 ? ((float) creamNegV / (float) negVSamples) : 0f;
+                float bestCreamRatio = Math.max(posCreamRatio, negCreamRatio);
+                if (bestCreamRatio < minCreamRatio) {
+                    continue;
+                }
+
+                // Shift tap center slightly from the blue dorsal half toward the cream belly
+                // so the click lands dead center in the full fish body.
+                float bellySign = posCreamRatio >= negCreamRatio ? +1f : -1f;
+                float shiftV = shape.rotWid * 0.24f * bellySign;
+                float bodyCx = (float) cx + shiftV * shape.vx;
+                float bodyCy = (float) cy + shiftV * shape.vy;
+
+                float origX = bodyCx * scaleX;
+                float origY = bodyCy * scaleY;
+                if (isExcluded(config, origX, origY)) {
+                    continue;
+                }
+
+                // Tail end has much more orange (big forked tail); head end is the opposite side.
+                boolean tailPositive = posTailRatio >= negTailRatio;
+                float headAngle = (float) (tailPositive ? shape.angleRad + Math.PI : shape.angleRad);
+
+                float orangeScore = clamp01(orangeRatio / 0.10f);
+                float tailScore = clamp01(bestTailRatio / 0.18f);
+                float creamScore = clamp01(bestCreamRatio / 0.24f);
+                float elongScore = clamp01(1.0f - Math.abs(shape.elong - 3.3f) / 4.5f);
+                float eyeBonus = eyeDarkHits >= 2 ? 1.0f : 0.6f;
+                float confidence = clamp01(0.32f * orangeScore + 0.28f * tailScore
+                        + 0.22f * creamScore + 0.12f * elongScore + 0.06f * eyeBonus);
+
+                float fishLenOrig = shape.rotLen * avgScale;
+                float fishWidOrig = shape.rotWid * avgScale;
+                float bodyRadiusOrig = fishLenOrig * 0.56f;
+
+                candidates.add(new PigMatch(
+                        TargetType.FISH,
+                        origX, origY,
+                        fishLenOrig, fishWidOrig, bodyRadiusOrig,
+                        headAngle, orangeRatio, bestCreamRatio, confidence
+                ));
+            }
+        }
+
+        return applyNms(candidates, 0.72f);
+    }
+
+    private void drainComponent(byte[] mask, int sw, int sh, int qHead, int qTail) {
+        while (qHead < qTail) {
+            int c2 = queue[qHead++];
+            int y2 = c2 / sw;
+            int x2 = c2 - y2 * sw;
+            for (int d = 0; d < 8; d++) {
+                int nx = x2 + DX8[d];
+                int ny = y2 + DY8[d];
+                if (nx >= 0 && nx < sw && ny >= 0 && ny < sh) {
+                    int ni = ny * sw + nx;
+                    if (mask[ni] != 0 && visited[ni] == 0) {
+                        visited[ni] = 1;
+                        queue[qTail++] = ni;
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class PcaShape {
+        final float angleRad;
+        final float ux, uy, vx, vy;
+        final float elong;
+        final float rotLen, rotWid;
+
+        PcaShape(float angleRad, float ux, float uy, float vx, float vy,
+                 float elong, float rotLen, float rotWid) {
+            this.angleRad = angleRad;
+            this.ux = ux;
+            this.uy = uy;
+            this.vx = vx;
+            this.vy = vy;
+            this.elong = elong;
+            this.rotLen = rotLen;
+            this.rotWid = rotWid;
+        }
+    }
+
+    private PcaShape computePcaShape(int sw, int compSize, double cx, double cy) {
+        double mxx = 0, myy = 0, mxy = 0;
+        for (int i = 0; i < compSize; i++) {
+            int idx = compBuf[i];
+            int py = idx / sw;
+            int px = idx - py * sw;
+            double dx = px - cx;
+            double dy = py - cy;
+            mxx += dx * dx;
+            myy += dy * dy;
+            mxy += dx * dy;
+        }
+        mxx /= compSize;
+        myy /= compSize;
+        mxy /= compSize;
+
+        double halfTr = 0.5 * (mxx + myy);
+        double det = mxx * myy - mxy * mxy;
+        double disc = Math.sqrt(Math.max(0.0, halfTr * halfTr - det));
+        double l1 = halfTr + disc;
+        double l2 = Math.max(0.15, halfTr - disc);
+        float elong = (float) Math.sqrt(l1 / l2);
+
+        double angle = 0.5 * Math.atan2(2.0 * mxy, mxx - myy);
+        float ux = (float) Math.cos(angle);
+        float uy = (float) Math.sin(angle);
+        float vx = -uy;
+        float vy = ux;
+
+        float minU = Float.MAX_VALUE, maxU = -Float.MAX_VALUE;
+        float minV = Float.MAX_VALUE, maxV = -Float.MAX_VALUE;
+        for (int i = 0; i < compSize; i++) {
+            int idx = compBuf[i];
+            int py = idx / sw;
+            int px = idx - py * sw;
+            float dx = (float) (px - cx);
+            float dy = (float) (py - cy);
+            float u = dx * ux + dy * uy;
+            float v = dx * vx + dy * vy;
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+        return new PcaShape((float) angle, ux, uy, vx, vy, elong,
+                (maxU - minU) + 1.0f, (maxV - minV) + 1.0f);
+    }
+
+    private List<PigMatch> applyNms(List<PigMatch> candidates, float distFactor) {
         Collections.sort(candidates, new Comparator<PigMatch>() {
             @Override
             public int compare(PigMatch a, PigMatch b) {
                 return Float.compare(b.confidence, a.confidence);
             }
         });
-
         List<PigMatch> kept = new ArrayList<>();
         for (PigMatch cand : candidates) {
             boolean suppressed = false;
             for (PigMatch k : kept) {
                 float dx = cand.x - k.x;
                 float dy = cand.y - k.y;
-                float minDist = Math.min(cand.slotLength, k.slotLength) * 1.85f;
+                float minDist = Math.min(cand.slotLength, k.slotLength) * distFactor;
                 if (dx * dx + dy * dy < minDist * minDist) {
                     suppressed = true;
                     break;
@@ -514,9 +805,13 @@ public final class PigDetector {
                 kept.add(cand);
             }
         }
+        return kept;
+    }
 
-        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
-        return new DetectionResult(kept, elapsedMs, sw, sh, avgScale);
+    private static boolean isExcluded(Config config, float x, float y) {
+        return config.hasExcludeRect
+                && x >= config.excludeLeft && x <= config.excludeRight
+                && y >= config.excludeTop && y <= config.excludeBottom;
     }
 
     private static final class EyeStats {
@@ -536,7 +831,6 @@ public final class PigDetector {
         int uStart = Math.max(1, Math.round(rotLen * 0.78f));
         int uEnd = Math.max(uStart + 1, Math.round(rotLen * 2.05f));
         int vRange = Math.max(2, Math.round(rotLen * 1.05f));
-        // Adaptive stride keeps eye sampling O(1) even for giant pigs.
         int step = Math.max(1, Math.round(rotLen / 20.0f));
 
         int whiteHits = 0;
@@ -558,8 +852,6 @@ public final class PigDetector {
                         int r = (c >>> 16) & 0xFF;
                         int g = (c >>> 8) & 0xFF;
                         int b = c & 0xFF;
-                        // Relative eye whiteness: brighter than surrounding pink body in G and B,
-                        // and not super saturated (r-g isn't wildly pink).
                         if (r >= minEyeR && g >= minEyeG && b >= minEyeB && (r - g) <= 55) {
                             whiteHits++;
                         }

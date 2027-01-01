@@ -10,11 +10,16 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Full-screen transparent overlay showing detected pigs.
- * Uses pure bright green (#00E676) and cyan (#00E5FF) so it never triggers
- * a pink-body or dark-slot false positive on the next screenshot.
+ * Full-screen transparent overlay showing detected pigs and fish.
+ * Uses pure bright green (#00E676) for pigs, bright yellow (#FFE600) for fish,
+ * and lime (#C6FF00) for direction arrows — all verified to fail every detector
+ * color mask so the overlay never triggers self-detection.
  */
 public final class DebugOverlayView extends View {
+
+    private static final int COLOR_PIG = Color.parseColor("#00E676");
+    private static final int COLOR_FISH = Color.parseColor("#FFE600");
+    private static final int COLOR_ARROW = Color.parseColor("#C6FF00");
 
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -31,24 +36,24 @@ public final class DebugOverlayView extends View {
         float density = context.getResources().getDisplayMetrics().density;
 
         ringPaint.setStyle(Paint.Style.STROKE);
-        ringPaint.setColor(Color.parseColor("#00E676"));
+        ringPaint.setColor(COLOR_PIG);
         ringPaint.setStrokeWidth(Math.max(3f, 2.2f * density));
 
         arrowPaint.setStyle(Paint.Style.STROKE);
-        arrowPaint.setColor(Color.parseColor("#00E5FF"));
+        arrowPaint.setColor(COLOR_ARROW);
         arrowPaint.setStrokeCap(Paint.Cap.ROUND);
         arrowPaint.setStrokeWidth(Math.max(3f, 2.0f * density));
 
         dotPaint.setStyle(Paint.Style.FILL);
-        dotPaint.setColor(Color.parseColor("#00E676"));
+        dotPaint.setColor(COLOR_PIG);
 
-        textPaint.setColor(Color.parseColor("#00E676"));
+        textPaint.setColor(COLOR_PIG);
         textPaint.setTextSize(11f * density);
         textPaint.setFakeBoldText(true);
         textPaint.setTextAlign(Paint.Align.CENTER);
 
         bgPaint.setStyle(Paint.Style.FILL);
-        bgPaint.setColor(Color.argb(175, 10, 28, 18));
+        bgPaint.setColor(Color.argb(175, 10, 20, 14));
     }
 
     public void setMatches(List<PigDetector.PigMatch> newMatches) {
@@ -76,27 +81,29 @@ public final class DebugOverlayView extends View {
         if (!enabled) return;
         List<PigDetector.PigMatch> list = this.matches;
         if (list.isEmpty()) return;
-        // Fade/auto-clear stale boxes after 2.5s.
         if (System.currentTimeMillis() - lastUpdateMs > 2500L) return;
 
         float density = getResources().getDisplayMetrics().density;
         for (int i = 0; i < list.size(); i++) {
             PigDetector.PigMatch m = list.get(i);
+            boolean isFish = m.type == PigDetector.TargetType.FISH;
+            int color = isFish ? COLOR_FISH : COLOR_PIG;
+            ringPaint.setColor(color);
+            dotPaint.setColor(color);
+            textPaint.setColor(color);
+
             float r = m.bodyRadius;
-            // Draw ring slightly larger than the pig body so it never occludes pink body or coin slot.
             canvas.drawCircle(m.x, m.y, r * 1.05f, ringPaint);
 
-            // Tiny cyan head-direction tick outside the ring.
             float ax0 = m.x + (float) Math.cos(m.headAngleRad) * (r * 0.88f);
             float ay0 = m.y + (float) Math.sin(m.headAngleRad) * (r * 0.88f);
             float ax1 = m.x + (float) Math.cos(m.headAngleRad) * (r * 1.24f);
             float ay1 = m.y + (float) Math.sin(m.headAngleRad) * (r * 1.24f);
             canvas.drawLine(ax0, ay0, ax1, ay1, arrowPaint);
 
-            // Small green crosshair dot at tap center (pure green fails dark-slot check!).
             canvas.drawCircle(m.x, m.y, 4.0f * density, dotPaint);
 
-            String label = String.format("#%d %.0f%%", i + 1, m.confidence * 100f);
+            String label = String.format("#%d %s %.0f%%", i + 1, isFish ? "鱼" : "猪", m.confidence * 100f);
             float textW = textPaint.measureText(label);
             float lx = m.x;
             float ly = m.y - r * 1.12f - 4f * density;

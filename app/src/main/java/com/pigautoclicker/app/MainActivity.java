@@ -59,6 +59,8 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
 
     private ImageView testImageView;
     private TextView testResultText;
+    private String lastSampleAsset = "sample_pigs.jpg";
+    private String lastSampleLabel = "小猪示例图";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -105,7 +107,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         setContentView(scroll);
 
         // Run bundled sample image test immediately so user sees detector in action!
-        runBundledSampleTest();
+        runLastSampleTest();
     }
 
     @Override
@@ -348,8 +350,29 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         LinearLayout card = makeCard();
         card.addView(makeSectionTitle("识别与点击参数"));
 
+        // Target switches
+        addSwitch(card, "识别小猪（绿色圆环标记）", settings.isDetectPigs(), new SwitchChanged() {
+            @Override
+            public void onChanged(boolean checked) {
+                settings.setDetectPigs(checked);
+                PigAccessibilityService.notifySettingsChanged();
+                refreshUi();
+                runLastSampleTest();
+            }
+        });
+        addSwitch(card, "识别小鱼（黄色圆环标记）", settings.isDetectFish(), new SwitchChanged() {
+            @Override
+            public void onChanged(boolean checked) {
+                settings.setDetectFish(checked);
+                PigAccessibilityService.notifySettingsChanged();
+                refreshUi();
+                runLastSampleTest();
+            }
+        });
+
         // Sensitivity selector
         TextView sensLabel = makeFieldLabel("识别灵敏度");
+        sensLabel.setPadding(0, dp(10), 0, dp(6));
         card.addView(sensLabel);
         LinearLayout sensRow = makeSegmentRow();
         String[] sensNames = {"严格 (防误点)", "标准 (推荐)", "宽松 (暗光)"};
@@ -366,7 +389,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                     settings.setSensitivity(val);
                     PigAccessibilityService.notifySettingsChanged();
                     refreshUi();
-                    runBundledSampleTest();
+                    runLastSampleTest();
                 }
             });
             sensRow.addView(sensButtons[i]);
@@ -427,7 +450,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
             @Override
             public void onChanged(boolean checked) {
                 settings.setRequireEyes(checked);
-                runBundledSampleTest();
+                runLastSampleTest();
             }
         });
         addSwitch(card, "显示实时绿色识别框与朝向箭头", settings.isShowDebugBoxes(), new SwitchChanged() {
@@ -470,26 +493,42 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button btnSample = new Button(this);
-        btnSample.setText("重测示例图");
-        btnSample.setAllCaps(false);
-        btnSample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        btnSample.setTextColor(Color.parseColor("#F5EEEE"));
-        btnSample.setBackground(roundRect("#2B2424", 10, "#4C3E3E"));
-        btnSample.setOnClickListener(new View.OnClickListener() {
+        Button btnSamplePig = new Button(this);
+        btnSamplePig.setText("测小猪图");
+        btnSamplePig.setAllCaps(false);
+        btnSamplePig.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnSamplePig.setTextColor(Color.parseColor("#00E676"));
+        btnSamplePig.setBackground(roundRect("#203025", 10, "#3C6B49"));
+        btnSamplePig.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                runBundledSampleTest();
+                runBundledAssetTest("sample_pigs.jpg", "小猪示例图");
             }
         });
         LinearLayout.LayoutParams r1 = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        r1.setMarginEnd(dp(8));
-        btnRow.addView(btnSample, r1);
+        r1.setMarginEnd(dp(6));
+        btnRow.addView(btnSamplePig, r1);
+
+        Button btnSampleFish = new Button(this);
+        btnSampleFish.setText("测小鱼图");
+        btnSampleFish.setAllCaps(false);
+        btnSampleFish.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnSampleFish.setTextColor(Color.parseColor("#FFE600"));
+        btnSampleFish.setBackground(roundRect("#2E2B18", 10, "#6E6528"));
+        btnSampleFish.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runBundledAssetTest("sample_fish.jpg", "小鱼示例图");
+            }
+        });
+        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        r2.setMarginEnd(dp(6));
+        btnRow.addView(btnSampleFish, r2);
 
         Button btnPick = new Button(this);
-        btnPick.setText("从相册选截图测试");
+        btnPick.setText("选相册截图");
         btnPick.setAllCaps(false);
-        btnPick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btnPick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnPick.setTextColor(Color.parseColor("#0B1610"));
         btnPick.setTypeface(null, Typeface.BOLD);
         btnPick.setBackground(roundRect("#F0988A", 10, null));
@@ -505,8 +544,8 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                 }
             }
         });
-        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        btnRow.addView(btnPick, r2);
+        LinearLayout.LayoutParams r3 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        btnRow.addView(btnPick, r3);
 
         card.addView(btnRow);
         parent.addView(card);
@@ -521,8 +560,8 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                 + "2. Android 13/14/15/16 侧载安装若提示「受限设置」，请先打开：\n"
                 + "   系统设置 → 应用 → 小猪自动点击 → 右上角菜单 ⋮ → 允许受限设置。\n"
                 + "3. 开启无障碍后屏幕左上角会出现半透明悬浮条（免悬浮窗权限），可拖动位置。\n"
-                + "4. 切回游戏画面，点击悬浮条上的「开始」即可自动识别并点击小猪！\n"
-                + "提示：绿色圆环与青色箭头不会干扰识别；若手机护眼模式较黄，可将灵敏度调至「宽松」。"
+                + "4. 切回游戏画面，点击悬浮条上的「开始」即可自动识别并点击小猪与小鱼！\n"
+                + "提示：绿色框为小猪、黄色框为小鱼、亮黄绿箭头为朝向，均不会干扰识别；若护眼模式较黄，可将灵敏度调至「宽松」。"
         );
         guide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
         guide.setLineSpacing(dp(3), 1.0f);
@@ -544,7 +583,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
             btnAccessibility.setText("前往开启无障碍权限");
         } else if (active) {
             dot.setColor(Color.parseColor("#00E676"));
-            accStatusText.setText("运行中 · 正在自动识别小猪");
+            accStatusText.setText("运行中 · 正在自动识别小猪/小鱼");
             btnAccessibility.setText("管理无障碍权限 (已开启)");
         } else {
             dot.setColor(Color.parseColor("#FFB74D"));
@@ -553,8 +592,9 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         }
         accDot.setBackground(dot);
 
-        liveStatsText.setText(String.format("最近识别 %d 只  |  累计点击 %d 次  |  耗时 %d ms",
-                PigAccessibilityService.getLastDetectedCount(),
+        liveStatsText.setText(String.format("最近识别 猪 %d / 鱼 %d  |  累计点击 %d 次  |  耗时 %d ms",
+                PigAccessibilityService.getLastPigCount(),
+                PigAccessibilityService.getLastFishCount(),
                 PigAccessibilityService.getTotalClickCount(),
                 PigAccessibilityService.getLastDetectMs()));
         statusMessageText.setText("状态：" + PigAccessibilityService.getLastStatusText());
@@ -606,14 +646,20 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         ScreenCaptureHolder.stop();
     }
 
-    private void runBundledSampleTest() {
+    private void runLastSampleTest() {
+        runBundledAssetTest(lastSampleAsset, lastSampleLabel);
+    }
+
+    private void runBundledAssetTest(final String assetName, final String label) {
+        lastSampleAsset = assetName;
+        lastSampleLabel = label;
         new Thread(new Runnable() {
             @Override
             public void run() {
-                try (InputStream is = getAssets().open("sample_pigs.jpg")) {
+                try (InputStream is = getAssets().open(assetName)) {
                     Bitmap bmp = BitmapFactory.decodeStream(is);
                     if (bmp != null) {
-                        annotateAndShow(bmp, "内置示例图");
+                        annotateAndShow(bmp, label);
                     }
                 } catch (Throwable t) {
                     runOnUiThread(new Runnable() {
@@ -635,7 +681,6 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                     BitmapFactory.Options opts = new BitmapFactory.Options();
                     Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
                     if (raw == null) return;
-                    // Downscale giant gallery photos softly so preview stays responsive.
                     int maxSide = 1440;
                     Bitmap work = raw;
                     if (Math.max(raw.getWidth(), raw.getHeight()) > maxSide) {
@@ -667,6 +712,8 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         PigDetector det = new PigDetector();
         PigDetector.Config cfg = new PigDetector.Config();
         cfg.sensitivity = settings.getSensitivity();
+        cfg.detectPigs = settings.isDetectPigs();
+        cfg.detectFish = settings.isDetectFish();
         cfg.requireEyes = settings.isRequireEyes();
         final PigDetector.DetectionResult res = det.detect(argb, w, h, cfg);
 
@@ -674,40 +721,51 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         if (out != source) source.recycle();
         Canvas canvas = new Canvas(out);
 
+        int pigColor = Color.parseColor("#00E676");
+        int fishColor = Color.parseColor("#FFE600");
+        int arrowColor = Color.parseColor("#C6FF00");
+
         Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         ring.setStyle(Paint.Style.STROKE);
-        ring.setColor(Color.parseColor("#00E676"));
-        ring.setStrokeWidth(Math.max(3f, w * 0.0045f));
+        ring.setStrokeWidth(Math.max(3f, w * 0.005f));
 
         Paint arrow = new Paint(Paint.ANTI_ALIAS_FLAG);
         arrow.setStyle(Paint.Style.STROKE);
-        arrow.setColor(Color.parseColor("#00E5FF"));
-        arrow.setStrokeWidth(Math.max(3f, w * 0.004f));
+        arrow.setColor(arrowColor);
+        arrow.setStrokeWidth(Math.max(3f, w * 0.0045f));
         arrow.setStrokeCap(Paint.Cap.ROUND);
 
         Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
         dot.setStyle(Paint.Style.FILL);
-        dot.setColor(Color.YELLOW);
 
         Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
-        txt.setColor(Color.parseColor("#00E676"));
-        txt.setTextSize(Math.max(18f, w * 0.025f));
+        txt.setTextSize(Math.max(16f, w * 0.028f));
         txt.setFakeBoldText(true);
         txt.setTextAlign(Paint.Align.CENTER);
 
         Paint txtBg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        txtBg.setColor(Color.argb(190, 8, 16, 10));
+        txtBg.setColor(Color.argb(190, 8, 14, 10));
 
+        int pigs = 0;
+        int fish = 0;
         for (int i = 0; i < res.matches.size(); i++) {
             PigDetector.PigMatch m = res.matches.get(i);
+            boolean isFish = m.type == PigDetector.TargetType.FISH;
+            if (isFish) fish++;
+            else pigs++;
+            int c = isFish ? fishColor : pigColor;
+            ring.setColor(c);
+            dot.setColor(c);
+            txt.setColor(c);
+
             float r = m.bodyRadius;
             canvas.drawCircle(m.x, m.y, r, ring);
-            float ax = m.x + (float) Math.cos(m.headAngleRad) * r * 0.95f;
-            float ay = m.y + (float) Math.sin(m.headAngleRad) * r * 0.95f;
+            float ax = m.x + (float) Math.cos(m.headAngleRad) * r * 0.92f;
+            float ay = m.y + (float) Math.sin(m.headAngleRad) * r * 0.92f;
             canvas.drawLine(m.x, m.y, ax, ay, arrow);
-            canvas.drawCircle(m.x, m.y, Math.max(4f, w * 0.006f), dot);
+            canvas.drawCircle(m.x, m.y, Math.max(4f, w * 0.0065f), dot);
 
-            String tag = String.format("#%d %.0f%%", i + 1, m.confidence * 100f);
+            String tag = String.format("#%d %s %.0f%%", i + 1, isFish ? "鱼" : "猪", m.confidence * 100f);
             float tw = txt.measureText(tag);
             float ly = m.y - r - 6f;
             if (ly < txt.getTextSize() + 8f) ly = m.y + r + txt.getTextSize() + 4f;
@@ -715,12 +773,14 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
             canvas.drawText(tag, m.x, ly, txt);
         }
 
+        final int fPigs = pigs;
+        final int fFish = fish;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 testImageView.setImageBitmap(out);
-                testResultText.setText(String.format("%s：识别到 %d 只小猪  |  耗时 %d ms",
-                        label, res.matches.size(), res.elapsedMs));
+                testResultText.setText(String.format("%s：小猪 %d 只 · 小鱼 %d 条  |  耗时 %d ms",
+                        label, fPigs, fFish, res.elapsedMs));
             }
         });
     }

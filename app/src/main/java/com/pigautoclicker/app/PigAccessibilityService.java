@@ -50,6 +50,8 @@ public final class PigAccessibilityService extends AccessibilityService {
 
     private static volatile boolean running = false;
     private static volatile int lastDetectedCount = 0;
+    private static volatile int lastPigCount = 0;
+    private static volatile int lastFishCount = 0;
     private static volatile int totalClickCount = 0;
     private static volatile long lastDetectMs = 0L;
     private static volatile String lastStatusText = "就绪（点击开始即可识别）";
@@ -103,6 +105,14 @@ public final class PigAccessibilityService extends AccessibilityService {
         return lastDetectedCount;
     }
 
+    public static int getLastPigCount() {
+        return lastPigCount;
+    }
+
+    public static int getLastFishCount() {
+        return lastFishCount;
+    }
+
     public static int getTotalClickCount() {
         return totalClickCount;
     }
@@ -136,6 +146,8 @@ public final class PigAccessibilityService extends AccessibilityService {
     public static void requestResetCounter() {
         totalClickCount = 0;
         lastDetectedCount = 0;
+        lastPigCount = 0;
+        lastFishCount = 0;
         PigAccessibilityService svc = instance;
         if (svc != null) {
             svc.recentClicks.clear();
@@ -776,7 +788,7 @@ public final class PigAccessibilityService extends AccessibilityService {
                 }
                 btnToggleView.setBackground(toggleBg);
 
-                statsTextView.setText("猪:" + lastDetectedCount + " 点:" + totalClickCount);
+                statsTextView.setText("猪:" + lastPigCount + " 鱼:" + lastFishCount + " 点:" + totalClickCount);
 
                 GradientDrawable dbgBg = new GradientDrawable();
                 dbgBg.setCornerRadius(dp(12));
