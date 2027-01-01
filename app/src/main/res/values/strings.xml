@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小猪自动点击</string>
+    <string name="accessibility_service_label">小猪自动点击（无障碍识别）</string>
+    <string name="accessibility_service_desc">利用无障碍截图与手势能力识别屏幕上的小猪存钱罐并自动点击。不会收集或上传任何隐私数据。</string>
+</resources>

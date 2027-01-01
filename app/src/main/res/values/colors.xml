@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_root">#121010</color>
+    <color name="bg_card">#1E1A1A</color>
+    <color name="bg_card_elevated">#282222</color>
+    <color name="stroke_subtle">#362D2D</color>
+    <color name="pink_primary">#F0988A</color>
+    <color name="pink_accent">#FFABA0</color>
+    <color name="green_ok">#00E676</color>
+    <color name="amber_warn">#FFB74D</color>
+    <color name="red_stop">#FF5C5C</color>
+    <color name="text_primary">#F5EEEE</color>
+    <color name="text_secondary">#B2A4A2</color>
+    <color name="text_muted">#7E7170</color>
+</resources>
