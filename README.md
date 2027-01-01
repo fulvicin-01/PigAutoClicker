@@ -4,7 +4,9 @@
 
 ## 下载安装
 
-直接前往 [Releases](../../releases/latest) 下载签名安装包 `PigAutoClicker.apk`（约 157 KB，支持 Android 7.0 – 16，`minSdk 24` / `targetSdk 35`）。
+**[点击直接下载 PigAutoClicker.apk（157 KB）](https://raw.githubusercontent.com/fulvicin-01/PigAutoClicker/main/PigAutoClicker.apk)**
+
+支持 Android 7.0 – 16（`minSdk 24` / `targetSdk 35`），已通过 v1+v2+v3 签名。也可在 [Releases](../../releases/latest) 查看版本说明。
 
 ## 识别效果示例
 
