@@ -27,11 +27,20 @@ public final class SettingsStore {
     private static final String KEY_ROI_TOP = "roi_top";
     private static final String KEY_ROI_RIGHT = "roi_right";
     private static final String KEY_ROI_BOTTOM = "roi_bottom";
+    private static final String KEY_ROI_PIG_SHAPES = "roi_pig_shapes";
 
     private final SharedPreferences prefs;
 
     public SettingsStore(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public boolean isDetectPigShapesInRoi() {
+        return prefs.getBoolean(KEY_ROI_PIG_SHAPES, true);
+    }
+
+    public void setDetectPigShapesInRoi(boolean v) {
+        prefs.edit().putBoolean(KEY_ROI_PIG_SHAPES, v).apply();
     }
 
     public boolean isRoiEnabled() {

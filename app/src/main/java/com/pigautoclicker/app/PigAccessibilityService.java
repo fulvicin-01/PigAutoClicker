@@ -428,6 +428,7 @@ public final class PigAccessibilityService extends AccessibilityService {
         cfg.sensitivity = settings.getSensitivity();
         cfg.detectPigs = settings.isDetectPigs();
         cfg.detectFish = settings.isDetectFish();
+        cfg.detectPigShapesInRoi = settings.isDetectPigShapesInRoi();
         cfg.requireEyes = settings.isRequireEyes();
         if (settings.isRoiEnabled()) {
             float[] roi = settings.getRoiNormalized();

@@ -379,6 +379,15 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         swRow.addView(roiSwitch);
         card.addView(swRow);
 
+        addSwitch(card, "区域内猪形匹配（识别木桶/彩虹/帽子等所有猪）", settings.isDetectPigShapesInRoi(), new SwitchChanged() {
+            @Override
+            public void onChanged(boolean checked) {
+                settings.setDetectPigShapesInRoi(checked);
+                PigAccessibilityService.notifySettingsChanged();
+                runLastSampleTest();
+            }
+        });
+
         roiStatusText = new TextView(this);
         roiStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         roiStatusText.setTextColor(Color.parseColor("#FFE600"));
@@ -605,10 +614,26 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
 
+        Button btnSampleReal22 = new Button(this);
+        btnSampleReal22.setText("22猪实图");
+        btnSampleReal22.setAllCaps(false);
+        btnSampleReal22.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnSampleReal22.setTextColor(Color.parseColor("#76FF03"));
+        btnSampleReal22.setBackground(roundRect("#1F2B16", 10, "#4F7A22"));
+        btnSampleReal22.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runBundledAssetTest("sample_real22.jpg", "22猪实图");
+            }
+        });
+        LinearLayout.LayoutParams r0 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        r0.setMarginEnd(dp(5));
+        btnRow.addView(btnSampleReal22, r0);
+
         Button btnSamplePig = new Button(this);
-        btnSamplePig.setText("测小猪图");
+        btnSamplePig.setText("小猪图");
         btnSamplePig.setAllCaps(false);
-        btnSamplePig.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnSamplePig.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnSamplePig.setTextColor(Color.parseColor("#00E676"));
         btnSamplePig.setBackground(roundRect("#203025", 10, "#3C6B49"));
         btnSamplePig.setOnClickListener(new View.OnClickListener() {
@@ -617,14 +642,14 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                 runBundledAssetTest("sample_pigs.jpg", "小猪示例图");
             }
         });
-        LinearLayout.LayoutParams r1 = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        r1.setMarginEnd(dp(6));
+        LinearLayout.LayoutParams r1 = new LinearLayout.LayoutParams(0, dp(42), 0.9f);
+        r1.setMarginEnd(dp(5));
         btnRow.addView(btnSamplePig, r1);
 
         Button btnSampleFish = new Button(this);
-        btnSampleFish.setText("测小鱼图");
+        btnSampleFish.setText("小鱼图");
         btnSampleFish.setAllCaps(false);
-        btnSampleFish.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnSampleFish.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnSampleFish.setTextColor(Color.parseColor("#FFE600"));
         btnSampleFish.setBackground(roundRect("#2E2B18", 10, "#6E6528"));
         btnSampleFish.setOnClickListener(new View.OnClickListener() {
@@ -633,14 +658,14 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                 runBundledAssetTest("sample_fish.jpg", "小鱼示例图");
             }
         });
-        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        r2.setMarginEnd(dp(6));
+        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(0, dp(42), 0.9f);
+        r2.setMarginEnd(dp(5));
         btnRow.addView(btnSampleFish, r2);
 
         Button btnPick = new Button(this);
-        btnPick.setText("选相册截图");
+        btnPick.setText("相册");
         btnPick.setAllCaps(false);
-        btnPick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnPick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnPick.setTextColor(Color.parseColor("#0B1610"));
         btnPick.setTypeface(null, Typeface.BOLD);
         btnPick.setBackground(roundRect("#F0988A", 10, null));
@@ -656,7 +681,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
                 }
             }
         });
-        LinearLayout.LayoutParams r3 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        LinearLayout.LayoutParams r3 = new LinearLayout.LayoutParams(0, dp(42), 0.8f);
         btnRow.addView(btnPick, r3);
 
         card.addView(btnRow);
@@ -831,6 +856,7 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         cfg.sensitivity = settings.getSensitivity();
         cfg.detectPigs = settings.isDetectPigs();
         cfg.detectFish = settings.isDetectFish();
+        cfg.detectPigShapesInRoi = settings.isDetectPigShapesInRoi();
         cfg.requireEyes = settings.isRequireEyes();
         boolean useRoi = settings.isRoiEnabled();
         float[] roi = settings.getRoiNormalized();
@@ -868,12 +894,19 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         }
 
         int pigColor = Color.parseColor("#00E676");
+        int shapeColor = Color.parseColor("#76FF03");
         int fishColor = Color.parseColor("#FFE600");
         int arrowColor = Color.parseColor("#C6FF00");
 
         Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(Math.max(3f, w * 0.005f));
+
+        Paint shapeRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        shapeRing.setStyle(Paint.Style.STROKE);
+        shapeRing.setColor(shapeColor);
+        shapeRing.setStrokeWidth(Math.max(3f, w * 0.005f));
+        shapeRing.setPathEffect(new android.graphics.DashPathEffect(new float[]{10f, 6f}, 0f));
 
         Paint arrow = new Paint(Paint.ANTI_ALIAS_FLAG);
         arrow.setStyle(Paint.Style.STROKE);
@@ -893,25 +926,30 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         txtBg.setColor(Color.argb(190, 8, 14, 10));
 
         int pigs = 0;
+        int shapes = 0;
         int fish = 0;
         for (int i = 0; i < res.matches.size(); i++) {
             PigDetector.PigMatch m = res.matches.get(i);
             boolean isFish = m.type == PigDetector.TargetType.FISH;
+            boolean isShape = m.type == PigDetector.TargetType.PIG_SHAPE;
             if (isFish) fish++;
+            else if (isShape) shapes++;
             else pigs++;
-            int c = isFish ? fishColor : pigColor;
+            int c = isFish ? fishColor : (isShape ? shapeColor : pigColor);
             ring.setColor(c);
             dot.setColor(c);
             txt.setColor(c);
 
             float r = m.bodyRadius;
-            canvas.drawCircle(m.x, m.y, r, ring);
-            float ax = m.x + (float) Math.cos(m.headAngleRad) * r * 0.92f;
-            float ay = m.y + (float) Math.sin(m.headAngleRad) * r * 0.92f;
-            canvas.drawLine(m.x, m.y, ax, ay, arrow);
+            canvas.drawCircle(m.x, m.y, r, isShape ? shapeRing : ring);
+            if (!isShape) {
+                float ax = m.x + (float) Math.cos(m.headAngleRad) * r * 0.92f;
+                float ay = m.y + (float) Math.sin(m.headAngleRad) * r * 0.92f;
+                canvas.drawLine(m.x, m.y, ax, ay, arrow);
+            }
             canvas.drawCircle(m.x, m.y, Math.max(4f, w * 0.0065f), dot);
 
-            String tag = String.format("#%d %s %.0f%%", i + 1, isFish ? "鱼" : "猪", m.confidence * 100f);
+            String tag = String.format("#%d %s %.0f%%", i + 1, isFish ? "鱼" : (isShape ? "猪形" : "猪"), m.confidence * 100f);
             float tw = txt.measureText(tag);
             float ly = m.y - r - 6f;
             if (ly < txt.getTextSize() + 8f) ly = m.y + r + txt.getTextSize() + 4f;
@@ -920,13 +958,14 @@ public final class MainActivity extends Activity implements PigAccessibilityServ
         }
 
         final int fPigs = pigs;
+        final int fShapes = shapes;
         final int fFish = fish;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 testImageView.setImageBitmap(out);
-                testResultText.setText(String.format("%s：小猪 %d 只 · 小鱼 %d 条  |  耗时 %d ms",
-                        label, fPigs, fFish, res.elapsedMs));
+                testResultText.setText(String.format("%s：粉猪 %d · 猪形 %d · 小鱼 %d  |  耗时 %d ms",
+                        label, fPigs, fShapes, fFish, res.elapsedMs));
             }
         });
     }

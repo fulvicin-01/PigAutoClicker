@@ -19,10 +19,12 @@ import java.util.List;
 public final class DebugOverlayView extends View {
 
     private static final int COLOR_PIG = Color.parseColor("#00E676");
+    private static final int COLOR_SHAPE = Color.parseColor("#76FF03");
     private static final int COLOR_FISH = Color.parseColor("#FFE600");
     private static final int COLOR_ARROW = Color.parseColor("#C6FF00");
 
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shapeRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -43,6 +45,11 @@ public final class DebugOverlayView extends View {
         ringPaint.setStyle(Paint.Style.STROKE);
         ringPaint.setColor(COLOR_PIG);
         ringPaint.setStrokeWidth(Math.max(3f, 2.2f * density));
+
+        shapeRingPaint.setStyle(Paint.Style.STROKE);
+        shapeRingPaint.setColor(COLOR_SHAPE);
+        shapeRingPaint.setStrokeWidth(Math.max(3f, 2.2f * density));
+        shapeRingPaint.setPathEffect(new DashPathEffect(new float[]{7f * density, 5f * density}, 0f));
 
         arrowPaint.setStyle(Paint.Style.STROKE);
         arrowPaint.setColor(COLOR_ARROW);
@@ -134,23 +141,27 @@ public final class DebugOverlayView extends View {
         for (int i = 0; i < list.size(); i++) {
             PigDetector.PigMatch m = list.get(i);
             boolean isFish = m.type == PigDetector.TargetType.FISH;
-            int color = isFish ? COLOR_FISH : COLOR_PIG;
+            boolean isShape = m.type == PigDetector.TargetType.PIG_SHAPE;
+            int color = isFish ? COLOR_FISH : (isShape ? COLOR_SHAPE : COLOR_PIG);
             ringPaint.setColor(color);
             dotPaint.setColor(color);
             textPaint.setColor(color);
 
             float r = m.bodyRadius;
-            canvas.drawCircle(m.x, m.y, r * 1.05f, ringPaint);
+            canvas.drawCircle(m.x, m.y, r * 1.05f, isShape ? shapeRingPaint : ringPaint);
 
-            float ax0 = m.x + (float) Math.cos(m.headAngleRad) * (r * 0.88f);
-            float ay0 = m.y + (float) Math.sin(m.headAngleRad) * (r * 0.88f);
-            float ax1 = m.x + (float) Math.cos(m.headAngleRad) * (r * 1.24f);
-            float ay1 = m.y + (float) Math.sin(m.headAngleRad) * (r * 1.24f);
-            canvas.drawLine(ax0, ay0, ax1, ay1, arrowPaint);
+            if (!isShape) {
+                float ax0 = m.x + (float) Math.cos(m.headAngleRad) * (r * 0.88f);
+                float ay0 = m.y + (float) Math.sin(m.headAngleRad) * (r * 0.88f);
+                float ax1 = m.x + (float) Math.cos(m.headAngleRad) * (r * 1.24f);
+                float ay1 = m.y + (float) Math.sin(m.headAngleRad) * (r * 1.24f);
+                canvas.drawLine(ax0, ay0, ax1, ay1, arrowPaint);
+            }
 
             canvas.drawCircle(m.x, m.y, 4.0f * density, dotPaint);
 
-            String label = String.format("#%d %s %.0f%%", i + 1, isFish ? "鱼" : "猪", m.confidence * 100f);
+            String tag = isFish ? "鱼" : (isShape ? "猪形" : "猪");
+            String label = String.format("#%d %s %.0f%%", i + 1, tag, m.confidence * 100f);
             float textW = textPaint.measureText(label);
             float lx = m.x;
             float ly = m.y - r * 1.12f - 4f * density;

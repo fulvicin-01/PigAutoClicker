@@ -24,7 +24,8 @@ public final class PigDetector {
 
     public enum TargetType {
         PIG,
-        FISH
+        FISH,
+        PIG_SHAPE
     }
 
     public enum Sensitivity {
@@ -37,6 +38,8 @@ public final class PigDetector {
         public Sensitivity sensitivity = Sensitivity.BALANCED;
         public boolean detectPigs = true;
         public boolean detectFish = true;
+        /** When ROI is active, also match color-agnostic pig-like shapes (slot+body or oval silhouette). */
+        public boolean detectPigShapesInRoi = true;
         public boolean requireEyes = true;
         /** Optional region in full-resolution screen coordinates to ignore (e.g. floating pill). */
         public boolean hasExcludeRect = false;
@@ -269,7 +272,7 @@ public final class PigDetector {
                 int idx = dstRow + wx;
                 workRgb[idx] = c;
 
-                if (config.detectPigs) {
+                if (config.detectPigs || (config.hasRoiRect && config.detectPigShapesInRoi)) {
                     int gbDiff = g >= b ? (g - b) : (b - g);
                     pinkMask[idx] = (r >= pinkMinR && g >= pinkMinG && b >= pinkMinB
                             && r > g + pinkMinRG && r > b + pinkMinRB
@@ -297,16 +300,24 @@ public final class PigDetector {
                     eyeDeltaG, eyeDeltaB, minEyeRatio, maxEyeOtherRatio, minPupilHits);
         }
 
-        List<PigMatch> keptFish = Collections.emptyList();
-        if (config.detectFish) {
-            java.util.Arrays.fill(visited, 0, total, (byte) 0);
-            keptFish = detectFishInternal(sw, sh, roiL, roiT, roiR, roiB, scaleX, scaleY, avgScale, config,
-                    fishMinElong, fishMaxElong, fishMinOrangeRatio, fishMinTailRatio, fishMinCreamRatio);
+        List<PigMatch> all = new ArrayList<>(keptPigs.size() + 16);
+        all.addAll(keptPigs);
+
+        // Run color-agnostic ROI pig-shape detection BEFORE fish detection so rainbow/teal
+        // pigs that share a coin slot are claimed as pigs instead of false fish stripes.
+        if (config.hasRoiRect && config.detectPigShapesInRoi) {
+            List<PigMatch> shapes = detectPigShapesInternal(
+                    sw, sh, roiL, roiT, roiR, roiB, scaleX, scaleY, avgScale, config, all);
+            all.addAll(shapes);
         }
 
-        List<PigMatch> all = new ArrayList<>(keptPigs.size() + keptFish.size());
-        all.addAll(keptPigs);
-        all.addAll(keptFish);
+        if (config.detectFish) {
+            java.util.Arrays.fill(visited, 0, total, (byte) 0);
+            List<PigMatch> keptFish = detectFishInternal(sw, sh, roiL, roiT, roiR, roiB, scaleX, scaleY, avgScale, config,
+                    fishMinElong, fishMaxElong, fishMinOrangeRatio, fishMinTailRatio, fishMinCreamRatio, all);
+            all.addAll(keptFish);
+        }
+
         Collections.sort(all, new Comparator<PigMatch>() {
             @Override
             public int compare(PigMatch a, PigMatch b) {
@@ -532,7 +543,7 @@ public final class PigDetector {
                                               float scaleX, float scaleY, float avgScale,
                                               Config config, float minElong, float maxElong,
                                               float minOrangeRatio, float minTailOrangeRatio,
-                                              float minCreamRatio) {
+                                              float minCreamRatio, List<PigMatch> existingMatches) {
         int workShort = Math.min(sw, sh);
         int minBlueArea = Math.max(45, (int) (workShort * workShort * 0.00025f));
         float maxBlueFrac = config.hasRoiRect ? 0.45f : 0.25f;
@@ -697,6 +708,13 @@ public final class PigDetector {
                 if (isExcluded(config, origX, origY)) {
                     continue;
                 }
+                float fishLenOrig = shape.rotLen * avgScale;
+                float fishWidOrig = shape.rotWid * avgScale;
+                float bodyRadiusOrig = fishLenOrig * 0.56f;
+                if (existingMatches != null && !existingMatches.isEmpty()
+                        && overlapsPigEdge(existingMatches, origX, origY, bodyRadiusOrig)) {
+                    continue;
+                }
 
                 // Tail end has much more orange (big forked tail); head end is the opposite side.
                 boolean tailPositive = posTailRatio >= negTailRatio;
@@ -710,10 +728,6 @@ public final class PigDetector {
                 float confidence = clamp01(0.32f * orangeScore + 0.28f * tailScore
                         + 0.22f * creamScore + 0.12f * elongScore + 0.06f * eyeBonus);
 
-                float fishLenOrig = shape.rotLen * avgScale;
-                float fishWidOrig = shape.rotWid * avgScale;
-                float bodyRadiusOrig = fishLenOrig * 0.56f;
-
                 candidates.add(new PigMatch(
                         TargetType.FISH,
                         origX, origY,
@@ -724,6 +738,399 @@ public final class PigDetector {
         }
 
         return applyNms(candidates, 0.72f);
+    }
+
+    /**
+     * Color-agnostic pig-like shape detector used strictly inside the user's ROI.
+     *
+     * Pass A (slot-on-body, any color): finds elongated dark bars surrounded by a uniform
+     * foreground body distinct from the ROI background color — catches gold, blue, green,
+     * purple, white, shaded, or glowing piggy banks even when pink/eye thresholds miss.
+     *
+     * Pass B (oval pig silhouette): estimates the ROI background color via a quantized RGB
+     * histogram, segments foreground blobs, and accepts cohesive oval/pear shapes that do
+     * not already contain an existing PIG/FISH/PIG_SHAPE match — catches pigs whose coin
+     * slot is occluded, tilted, or washed out.
+     */
+    private List<PigMatch> detectPigShapesInternal(int sw, int sh,
+                                                   int roiL, int roiT, int roiR, int roiB,
+                                                   float scaleX, float scaleY, float avgScale,
+                                                   Config config, List<PigMatch> existing) {
+        int total = sw * sh;
+        int workShort = Math.min(sw, sh);
+
+        // Step 1: Estimate dominant ROI background RGB using a 16x16x16 quantized histogram.
+        int[] hist = new int[4096];
+        int step = Math.max(1, workShort / 80);
+        for (int wy = 0; wy < sh; wy += step) {
+            int row = wy * sw;
+            for (int wx = 0; wx < sw; wx += step) {
+                int c = workRgb[row + wx];
+                int r = (c >>> 16) & 0xFF;
+                int g = (c >>> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (isOverlayDebugColor(r, g, b)) continue;
+                int bin = ((r >>> 4) << 8) | ((g >>> 4) << 4) | (b >>> 4);
+                hist[bin]++;
+            }
+        }
+        int bestBin = 0;
+        int bestCount = -1;
+        for (int i = 0; i < 4096; i++) {
+            if (hist[i] > bestCount) {
+                bestCount = hist[i];
+                bestBin = i;
+            }
+        }
+        int modeR = ((bestBin >>> 8) & 0xF) * 16 + 8;
+        int modeG = ((bestBin >>> 4) & 0xF) * 16 + 8;
+        int modeB = (bestBin & 0xF) * 16 + 8;
+
+        long sumBgR = 0, sumBgG = 0, sumBgB = 0;
+        int bgSamples = 0;
+        for (int wy = 0; wy < sh; wy += step) {
+            int row = wy * sw;
+            for (int wx = 0; wx < sw; wx += step) {
+                int c = workRgb[row + wx];
+                int r = (c >>> 16) & 0xFF;
+                int g = (c >>> 8) & 0xFF;
+                int b = c & 0xFF;
+                int dr = r - modeR, dg = g - modeG, db = b - modeB;
+                if (dr * dr + dg * dg + db * db <= 32 * 32) {
+                    sumBgR += r;
+                    sumBgG += g;
+                    sumBgB += b;
+                    bgSamples++;
+                }
+            }
+        }
+        int bgR = bgSamples > 0 ? (int) (sumBgR / bgSamples) : modeR;
+        int bgG = bgSamples > 0 ? (int) (sumBgG / bgSamples) : modeG;
+        int bgB = bgSamples > 0 ? (int) (sumBgB / bgSamples) : modeB;
+        int bgLum = (bgR * 299 + bgG * 587 + bgB * 114) / 1000;
+
+        // Build list of already found matches so we don't duplicate them.
+        List<PigMatch> known = new ArrayList<>(existing);
+        List<PigMatch> shapeMatches = new ArrayList<>();
+
+        // Step 2 (Pass A): Color-agnostic elongated dark coin slot surrounded by any cohesive foreground body.
+        java.util.Arrays.fill(visited, 0, total, (byte) 0);
+        int minSlotArea = Math.max(8, (int) (workShort * workShort * 0.000045f));
+        int maxSlotArea = Math.max(800, (int) (workShort * workShort * 0.045f));
+        float minSlotLen = Math.max(7.0f, workShort * 0.016f);
+        float maxSlotLen = workShort * 0.55f;
+
+        float minElongA = config.sensitivity == Sensitivity.STRICT ? 2.6f : (config.sensitivity == Sensitivity.SENSITIVE ? 1.9f : 2.15f);
+        float minFillA = config.sensitivity == Sensitivity.STRICT ? 0.50f : (config.sensitivity == Sensitivity.SENSITIVE ? 0.38f : 0.44f);
+
+        for (int wy = 1; wy < sh - 1; wy++) {
+            int row = wy * sw;
+            for (int wx = 1; wx < sw - 1; wx++) {
+                int start = row + wx;
+                if (darkMask[start] == 0 || visited[start] != 0) continue;
+
+                int qHead = 0, qTail = 0, compSize = 0;
+                visited[start] = 1;
+                queue[qTail++] = start;
+                double sumX = 0, sumY = 0;
+                boolean touchesBorder = false;
+
+                while (qHead < qTail) {
+                    int cur = queue[qHead++];
+                    int cy = cur / sw;
+                    int cx = cur - cy * sw;
+                    if (cx == 0 || cy == 0 || cx == sw - 1 || cy == sh - 1) touchesBorder = true;
+                    if (compSize < compBuf.length) compBuf[compSize++] = cur;
+                    sumX += cx;
+                    sumY += cy;
+                    if (compSize > maxSlotArea) {
+                        drainComponent(darkMask, sw, sh, qHead, qTail);
+                        break;
+                    }
+                    for (int d = 0; d < 8; d++) {
+                        int nx = cx + DX8[d], ny = cy + DY8[d];
+                        if (nx >= 0 && nx < sw && ny >= 0 && ny < sh) {
+                            int ni = ny * sw + nx;
+                            if (darkMask[ni] != 0 && visited[ni] == 0) {
+                                visited[ni] = 1;
+                                queue[qTail++] = ni;
+                            }
+                        }
+                    }
+                }
+                if (touchesBorder || compSize < minSlotArea || compSize > maxSlotArea) continue;
+
+                double cx = sumX / compSize;
+                double cy = sumY / compSize;
+                float origX = roiL + (float) (cx * scaleX);
+                float origY = roiT + (float) (cy * scaleY);
+                if (origX < roiL || origX > roiR || origY < roiT || origY > roiB) continue;
+                if (isExcluded(config, origX, origY)) continue;
+
+                PcaShape shape = computePcaShape(sw, compSize, cx, cy);
+                if (shape.elong < minElongA || shape.elong > 14.0f) continue;
+                if (shape.rotLen < minSlotLen || shape.rotLen > maxSlotLen) continue;
+                float fill = compSize / (shape.rotLen * shape.rotWid);
+                if (fill < minFillA) continue;
+
+                float bodyRadiusOrig = shape.rotLen * 1.65f * avgScale;
+                if (overlapsAny(known, origX, origY, bodyRadiusOrig * 0.85f)) continue;
+
+                // Measure perpendicular flank color relative to ROI background (any color allowed!).
+                int flankTot = 0, fgFlank = 0;
+                long sR = 0, sG = 0, sB = 0;
+                float[] uFrac = {-0.30f, -0.10f, 0.10f, 0.30f};
+                float[] vMult = {0.26f, 0.45f, 0.68f};
+                for (float uf : uFrac) {
+                    float du = uf * shape.rotLen;
+                    for (float vm : vMult) {
+                        float dv = vm * shape.rotLen;
+                        for (int s = -1; s <= 1; s += 2) {
+                            int rx = Math.round((float) cx + du * shape.ux + (s * dv) * shape.vx);
+                            int ry = Math.round((float) cy + du * shape.uy + (s * dv) * shape.vy);
+                            if (rx >= 0 && rx < sw && ry >= 0 && ry < sh) {
+                                int c = workRgb[ry * sw + rx];
+                                int r = (c >>> 16) & 0xFF, g = (c >>> 8) & 0xFF, b = c & 0xFF;
+                                if (isOverlayDebugColor(r, g, b)) continue;
+                                flankTot++;
+                                int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                                int distBg = colorDist(r, g, b, bgR, bgG, bgB);
+                                if (lum >= bgLum + 26 && distBg >= 36) {
+                                    fgFlank++;
+                                    sR += r; sG += g; sB += b;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (flankTot < 8 || fgFlank == 0) continue;
+                float fgFlankRatio = (float) fgFlank / (float) flankTot;
+                if (fgFlankRatio < 0.66f) continue;
+
+                int bodyR = (int) (sR / fgFlank);
+                int bodyG = (int) (sG / fgFlank);
+                int bodyB = (int) (sB / fgFlank);
+                int bodyLum = (bodyR * 299 + bodyG * 587 + bodyB * 114) / 1000;
+                if (bodyLum < bgLum + 32) continue;
+
+                // Verify surround rings share the same cohesive body color.
+                int ringTot = 0, ringCohesive = 0;
+                float[] ringMults = {0.42f, 0.72f, 0.96f};
+                for (float mult : ringMults) {
+                    float rad = shape.rotLen * mult;
+                    for (int k = 0; k < RING_ANGLES; k++) {
+                        int rx = Math.round((float) cx + rad * COS_RING[k]);
+                        int ry = Math.round((float) cy + rad * SIN_RING[k]);
+                        if (rx >= 0 && rx < sw && ry >= 0 && ry < sh) {
+                            int c = workRgb[ry * sw + rx];
+                            int r = (c >>> 16) & 0xFF, g = (c >>> 8) & 0xFF, b = c & 0xFF;
+                            if (isOverlayDebugColor(r, g, b)) continue;
+                            ringTot++;
+                            int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                            // Any foreground body pixel brighter than background counts (supports rainbow/striped pigs too!).
+                            if (lum >= bgLum + 22 && colorDist(r, g, b, bgR, bgG, bgB) >= 30) {
+                                ringCohesive++;
+                            }
+                        }
+                    }
+                }
+                float ringRatio = ringTot > 0 ? ((float) ringCohesive / (float) ringTot) : 0f;
+                if (ringRatio < 0.56f) continue;
+
+                float elongScore = clamp01(1.0f - Math.abs(shape.elong - 5.2f) / 6.0f);
+                float conf = clamp01(0.45f * ringRatio + 0.35f * fgFlankRatio + 0.20f * elongScore);
+                PigMatch match = new PigMatch(
+                        TargetType.PIG_SHAPE,
+                        origX, origY,
+                        shape.rotLen * avgScale, shape.rotWid * avgScale, bodyRadiusOrig,
+                        shape.angleRad, ringRatio, fgFlankRatio, conf
+                );
+                shapeMatches.add(match);
+                known.add(match);
+            }
+        }
+
+        // Step 3 (Pass B): Color-agnostic foreground blob silhouette (catches occluded-slot / tilted pigs).
+        // Reuse pinkMask as temporary foreground mask (already done with pig pass!).
+        int fgDistThresh = config.sensitivity == Sensitivity.STRICT ? 52 : (config.sensitivity == Sensitivity.SENSITIVE ? 34 : 42);
+        int fgLumDelta = config.sensitivity == Sensitivity.STRICT ? 40 : (config.sensitivity == Sensitivity.SENSITIVE ? 24 : 32);
+        for (int i = 0; i < total; i++) {
+            int c = workRgb[i];
+            int r = (c >>> 16) & 0xFF, g = (c >>> 8) & 0xFF, b = c & 0xFF;
+            if (isOverlayDebugColor(r, g, b)) {
+                pinkMask[i] = 0;
+                continue;
+            }
+            int lum = (r * 299 + g * 587 + b * 114) / 1000;
+            int distBg = colorDist(r, g, b, bgR, bgG, bgB);
+            pinkMask[i] = (lum >= bgLum + fgLumDelta && distBg >= fgDistThresh) ? (byte) 1 : (byte) 0;
+        }
+
+        java.util.Arrays.fill(visited, 0, total, (byte) 0);
+        int minBlobArea = Math.max(180, (int) (workShort * workShort * 0.0055f));
+        int maxBlobArea = (int) (total * 0.55f);
+
+        for (int wy = 0; wy < sh; wy++) {
+            int row = wy * sw;
+            for (int wx = 0; wx < sw; wx++) {
+                int start = row + wx;
+                if (pinkMask[start] == 0 || visited[start] != 0) continue;
+
+                int qHead = 0, qTail = 0, compSize = 0;
+                visited[start] = 1;
+                queue[qTail++] = start;
+                double sumX = 0, sumY = 0;
+                int minX = wx, maxX = wx, minY = wy, maxY = wy;
+
+                while (qHead < qTail) {
+                    int cur = queue[qHead++];
+                    int cy = cur / sw;
+                    int cx = cur - cy * sw;
+                    if (compSize < compBuf.length) compBuf[compSize++] = cur;
+                    sumX += cx;
+                    sumY += cy;
+                    if (cx < minX) minX = cx;
+                    if (cx > maxX) maxX = cx;
+                    if (cy < minY) minY = cy;
+                    if (cy > maxY) maxY = cy;
+                    if (compSize > maxBlobArea) {
+                        drainComponent(pinkMask, sw, sh, qHead, qTail);
+                        break;
+                    }
+                    for (int d = 0; d < 8; d++) {
+                        int nx = cx + DX8[d], ny = cy + DY8[d];
+                        if (nx >= 0 && nx < sw && ny >= 0 && ny < sh) {
+                            int ni = ny * sw + nx;
+                            if (pinkMask[ni] != 0 && visited[ni] == 0) {
+                                visited[ni] = 1;
+                                queue[qTail++] = ni;
+                            }
+                        }
+                    }
+                }
+                if (compSize < minBlobArea || compSize > maxBlobArea) continue;
+
+                double cx = sumX / compSize;
+                double cy = sumY / compSize;
+                float origX = roiL + (float) (cx * scaleX);
+                float origY = roiT + (float) (cy * scaleY);
+                if (origX < roiL || origX > roiR || origY < roiT || origY > roiB) continue;
+                if (isExcluded(config, origX, origY)) continue;
+
+                // Skip blobs that already contain a detected PIG, FISH, or Pass-A PIG_SHAPE.
+                float boxL = roiL + minX * scaleX;
+                float boxT = roiT + minY * scaleY;
+                float boxR = roiL + maxX * scaleX;
+                float boxB = roiT + maxY * scaleY;
+                boolean alreadyCovered = false;
+                for (PigMatch k : known) {
+                    if (k.x >= boxL - 8f && k.x <= boxR + 8f && k.y >= boxT - 8f && k.y <= boxB + 8f) {
+                        alreadyCovered = true;
+                        break;
+                    }
+                }
+                if (alreadyCovered) continue;
+
+                PcaShape shape = computePcaShape(sw, compSize, cx, cy);
+                // Top-down piggy bank body silhouette: rounded oval/pear (not a thin bar or tiny dot).
+                if (shape.elong < 1.05f || shape.elong > 2.45f) continue;
+                float fill = compSize / (shape.rotLen * shape.rotWid);
+                if (fill < 0.54f) continue;
+
+                float bodyRadiusOrig = Math.max(shape.rotLen, shape.rotWid) * 0.48f * avgScale;
+                if (overlapsAny(known, origX, origY, bodyRadiusOrig * 1.1f)) continue;
+                // Avoid flagging pure uniform flat UI rectangles with no internal texture/eyes/slot.
+                int darkInside = 0;
+                int insideSamples = 0;
+                int insideStep = Math.max(1, (int) (shape.rotWid / 18f));
+                int halfU = Math.max(2, (int) (shape.rotLen * 0.42f));
+                int halfV = Math.max(2, (int) (shape.rotWid * 0.42f));
+                for (int du = -halfU; du <= halfU; du += insideStep) {
+                    float bx = (float) cx + du * shape.ux;
+                    float by = (float) cy + du * shape.uy;
+                    for (int dv = -halfV; dv <= halfV; dv += insideStep) {
+                        int rx = Math.round(bx + dv * shape.vx);
+                        int ry = Math.round(by + dv * shape.vy);
+                        if (rx >= 0 && rx < sw && ry >= 0 && ry < sh) {
+                            insideSamples++;
+                            int c = workRgb[ry * sw + rx];
+                            int r = (c >>> 16) & 0xFF, g = (c >>> 8) & 0xFF, b = c & 0xFF;
+                            int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                            if (lum <= 95) darkInside++;
+                        }
+                    }
+                }
+                // A pig silhouette has dark nostrils/pupils/slot shadow inside (unlike a plain pastel sticker).
+                if (insideSamples > 0 && darkInside < 1 && config.sensitivity != Sensitivity.SENSITIVE) {
+                    continue;
+                }
+
+                float elongScore = clamp01(1.0f - Math.abs(shape.elong - 1.52f) / 1.4f);
+                float fillScore = clamp01((fill - 0.48f) / 0.30f);
+                float conf = clamp01(0.42f * elongScore + 0.40f * fillScore + (darkInside >= 2 ? 0.18f : 0.06f));
+
+                PigMatch match = new PigMatch(
+                        TargetType.PIG_SHAPE,
+                        origX, origY,
+                        shape.rotLen * 0.32f * avgScale,
+                        shape.rotWid * 0.14f * avgScale,
+                        bodyRadiusOrig,
+                        shape.angleRad,
+                        fill,
+                        elongScore,
+                        conf
+                );
+                shapeMatches.add(match);
+                known.add(match);
+            }
+        }
+
+        return shapeMatches;
+    }
+
+    private static boolean overlapsAny(List<PigMatch> list, float x, float y, float radius) {
+        float r2 = radius * radius;
+        for (PigMatch m : list) {
+            float dx = x - m.x;
+            float dy = y - m.y;
+            float d2 = dx * dx + dy * dy;
+            float comb = Math.max(radius, m.bodyRadius * 0.72f);
+            if (d2 <= comb * comb || d2 <= r2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Reject tiny fish candidates sitting directly on the colored rim/hat/tail of a detected pig. */
+    private static boolean overlapsPigEdge(List<PigMatch> pigs, float fx, float fy, float fishRad) {
+        for (PigMatch p : pigs) {
+            float dx = fx - p.x;
+            float dy = fy - p.y;
+            float maxDist = p.bodyRadius * 1.08f;
+            if (fishRad < p.bodyRadius * 0.85f && dx * dx + dy * dy <= maxDist * maxDist) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int colorDist(int r1, int g1, int b1, int r2, int g2, int b2) {
+        int dr = r1 - r2;
+        int dg = g1 - g2;
+        int db = b1 - b2;
+        return (int) Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+
+    /** Reject our own bright green/lime/yellow debug overlay colors so they never become foreground blobs. */
+    private static boolean isOverlayDebugColor(int r, int g, int b) {
+        // Pure green #00E676
+        if (g >= 185 && r <= 65 && b >= 70 && b <= 165) return true;
+        // Bright lime #76FF03 / #C6FF00
+        if (g >= 210 && b <= 60 && r >= 80) return true;
+        // Bright yellow #FFE600
+        if (r >= 220 && g >= 200 && b <= 55) return true;
+        return false;
     }
 
     private void drainComponent(byte[] mask, int sw, int sh, int qHead, int qTail) {
